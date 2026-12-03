@@ -7,7 +7,7 @@
 [![Live Showcase](https://img.shields.io/badge/Hugging%20Face-Live%20Space-f59e0b.svg)](https://huggingface.co/spaces/DevAnupam2008/DroidDesk-Studio)
 
 > **Live Interactive Playground & AI Keymap Designer:**
-> [Hugging Face Space (`DevAnupam2008/DroidDesk-Studio`)](https://huggingface.co/spaces/DevAnupam2008/DroidDesk-Studio) · Direct: [`devanupam2008-droiddesk-studio.hf.space`](https://devanupam2008-droiddesk-studio.hf.space)
+> [Hugging Face Space (`DevAnupam2008/DroidDesk-Studio`)](https://huggingface.co/spaces/DevAnupam2008/DroidDesk-Studio) · Direct: [`devanupam2008-droiddesk-studio.static.hf.space`](https://devanupam2008-droiddesk-studio.static.hf.space)
 
 ---
 

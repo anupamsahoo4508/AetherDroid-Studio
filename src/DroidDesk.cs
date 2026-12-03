@@ -627,6 +627,7 @@ namespace DroidDesk
         private readonly object _lock = new object();
         private readonly AutoResetEvent _signal = new AutoResetEvent(false);
         private volatile bool _running = true;
+        private volatile bool _enabled = false;
         private int _port = 5554;
         private volatile int _guestRotation = 0; // 0=0, 1=90, 2=180, 3=270
         private int _nextTrackingId = 100;
@@ -652,9 +653,24 @@ namespace DroidDesk
 
         public void SetPort(int port)
         {
-            if (_port != port)
+            SetTarget(true, port);
+        }
+
+        public void SetTarget(bool isEmulator, int port)
+        {
+            bool changed = (_enabled != isEmulator) || (isEmulator && port > 0 && _port != port);
+            _enabled = isEmulator;
+            if (isEmulator && port > 0)
             {
                 _port = port;
+            }
+            if (!isEmulator || changed)
+            {
+                lock (_lock)
+                {
+                    _queue.Clear();
+                    for (int i = 0; i < _slotTracking.Length; i++) _slotTracking[i] = -1;
+                }
                 CloseConnection();
             }
         }
@@ -681,6 +697,7 @@ namespace DroidDesk
 
         private void EnqueueInternal(string cmd, int coalesceSlot)
         {
+            if (!_enabled) return;
             lock (_lock)
             {
                 if (coalesceSlot >= 0)
@@ -868,6 +885,7 @@ namespace DroidDesk
 
         private bool EnsureConnected()
         {
+            if (!_enabled) return false;
             if (_tcp != null && _tcp.Connected) return true;
             CloseConnection();
             try
@@ -926,6 +944,147 @@ namespace DroidDesk
         {
             _running = false;
             _signal.Set();
+        }
+    }
+
+    public class AdbDeviceEntry
+    {
+        public string Serial;
+        public string State;
+        public bool IsEmulator;
+        public int EmulatorPort;
+    }
+
+    public static class AdbTargetHelper
+    {
+        public static bool IsEmulatorSerial(string serial)
+        {
+            return !string.IsNullOrEmpty(serial) && serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static int ParseEmulatorPort(string serial)
+        {
+            if (string.IsNullOrEmpty(serial)) return 0;
+            Match m = Regex.Match(serial, @"^emulator-(\d+)$", RegexOptions.IgnoreCase);
+            int port;
+            if (m.Success && int.TryParse(m.Groups[1].Value, out port)) return port;
+            return 0;
+        }
+
+        public static List<AdbDeviceEntry> ParseDevicesOutput(string devicesOut)
+        {
+            List<AdbDeviceEntry> list = new List<AdbDeviceEntry>();
+            if (string.IsNullOrEmpty(devicesOut)) return list;
+
+            string[] lines = devicesOut.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Regex rx = new Regex(@"^\s*(\S+)\s+(device|offline|unauthorized|authorizing)\b", RegexOptions.IgnoreCase);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith("*") || line.StartsWith("List of devices", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                Match m = rx.Match(line);
+                if (m.Success)
+                {
+                    string serial = m.Groups[1].Value;
+                    string state = m.Groups[2].Value.ToLowerInvariant();
+                    bool isEmu = IsEmulatorSerial(serial);
+                    list.Add(new AdbDeviceEntry
+                    {
+                        Serial = serial,
+                        State = state,
+                        IsEmulator = isEmu,
+                        EmulatorPort = isEmu ? ParseEmulatorPort(serial) : 0
+                    });
+                }
+            }
+            return list;
+        }
+
+        public static string SelectPreferredOnlineSerial(List<AdbDeviceEntry> entries, string preferredSerial)
+        {
+            if (entries == null || entries.Count == 0) return null;
+
+            List<AdbDeviceEntry> online = new List<AdbDeviceEntry>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].State == "device") online.Add(entries[i]);
+            }
+            if (online.Count == 0) return null;
+
+            if (!string.IsNullOrEmpty(preferredSerial))
+            {
+                for (int i = 0; i < online.Count; i++)
+                {
+                    if (string.Equals(online[i].Serial, preferredSerial, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return online[i].Serial;
+                    }
+                }
+            }
+
+            // Default to emulator-* when available, or connected physical phone otherwise
+            for (int i = 0; i < online.Count; i++)
+            {
+                if (online[i].IsEmulator) return online[i].Serial;
+            }
+            return online[0].Serial;
+        }
+
+        public static bool NormalizeWifiTarget(string raw, out string normalized, out string error)
+        {
+            normalized = null;
+            error = null;
+            string s = (raw ?? "").Trim();
+            if (string.IsNullOrEmpty(s))
+            {
+                error = "Enter a Wi-Fi Phone IP:Port (e.g. 192.168.1.50:5555).";
+                return false;
+            }
+            if (s.StartsWith("-") || Regex.IsMatch(s, @"\s"))
+            {
+                error = "Invalid Wi-Fi ADB address format.";
+                return false;
+            }
+            int colonIdx = s.LastIndexOf(':');
+            if (colonIdx > 0)
+            {
+                string host = s.Substring(0, colonIdx);
+                string portStr = s.Substring(colonIdx + 1);
+                int port;
+                if (!Regex.IsMatch(host, @"^[a-zA-Z0-9\.\-]+$") || !int.TryParse(portStr, out port) || port < 1 || port > 65535)
+                {
+                    error = "Invalid Wi-Fi Phone IP:Port (port must be 1-65535).";
+                    return false;
+                }
+                normalized = host + ":" + port.ToString(CultureInfo.InvariantCulture);
+                return true;
+            }
+            if (!Regex.IsMatch(s, @"^[a-zA-Z0-9\.\-]+$"))
+            {
+                error = "Invalid Wi-Fi Phone IP or hostname.";
+                return false;
+            }
+            normalized = s + ":5555";
+            return true;
+        }
+
+        public static bool GuardEmulatorOnlyCommand(string activeSerial, string featureName, out string reason)
+        {
+            if (string.IsNullOrEmpty(activeSerial))
+            {
+                reason = featureName + " requires a running Android Emulator.";
+                return false;
+            }
+            if (!IsEmulatorSerial(activeSerial))
+            {
+                reason = string.Format("{0} is emulator-only and safely skipped for physical phone ({1}).", featureName, activeSerial);
+                return false;
+            }
+            reason = null;
+            return true;
         }
     }
 
@@ -2361,6 +2520,9 @@ namespace DroidDesk
         private DispatcherTimer _hudTimer;
 
         // Phone Remote widgets
+        private ComboBox _adbTargetCombo;
+        private TextBlock _adbTargetStatusText;
+        private TextBox _wifiTargetBox;
         private TextBox _typeRelayBox;
         private TextBox _gpsLatBox;
         private TextBox _gpsLonBox;
@@ -2368,6 +2530,10 @@ namespace DroidDesk
         private bool _isRecording = false;
         private string _lastRecordGuestPath = "/sdcard/Movies/droiddesk_rec.mp4";
         private bool _darkModeGuest = false;
+        private string _selectedTargetSerial = null;
+        private bool _updatingTargetCombo = false;
+        private List<AdbDeviceEntry> _lastOnlineDevices = new List<AdbDeviceEntry>();
+        private string _cachedModel = null;
 
         // Input Hooks
         private IntPtr _kbHookId = IntPtr.Zero;
@@ -2523,6 +2689,7 @@ namespace DroidDesk
             KeymapStore.EnsureDefaultProfiles();
             _devicePresets = DeviceProfileStore.GetPresets();
             _touchClient = new EmulatorTouchClient();
+            _touchClient.SetTarget(false, 0);
 
             BuildUi();
             DetectInitialDeviceProfile();
@@ -3036,6 +3203,94 @@ namespace DroidDesk
         {
             StackPanel sp = new StackPanel();
 
+            // Multi-Target ADB Selector & Wi-Fi Phone Bridge
+            Border targetCard = MakeGlassCard(new Thickness(14));
+            StackPanel tgs = new StackPanel();
+            tgs.Children.Add(new TextBlock { Text = "📡 Active ADB Target (Emulator, USB Phone & Wi-Fi ADB)", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = BrushFromHex("#F8FAFC"), Margin = new Thickness(0, 0, 0, 8) });
+
+            Grid targetRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBlock tgtLabel = new TextBlock { Text = "Target:", VerticalAlignment = VerticalAlignment.Center, Foreground = BrushFromHex("#CBD5E1"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0) };
+            _adbTargetCombo = new ComboBox
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 12,
+                ToolTip = "Select Android Emulator, plugged-in USB phone, or Wi-Fi ADB phone"
+            };
+            _adbTargetCombo.SelectionChanged += async delegate
+            {
+                if (_updatingTargetCombo || _adbTargetCombo.SelectedItem == null) return;
+                string sel = _adbTargetCombo.SelectedItem.ToString();
+                if (!string.Equals(sel, _selectedTargetSerial, StringComparison.OrdinalIgnoreCase))
+                {
+                    _selectedTargetSerial = sel;
+                    _cachedGles = null;
+                    _cachedModel = null;
+                    _lastFgPackage = "";
+                    AppendLog("Switched active ADB target to: " + sel);
+                    await RefreshTelemetryAsync();
+                }
+            };
+            _adbTargetStatusText = new TextBlock
+            {
+                Text = "Scanning ADB targets...",
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = BrushFromHex("#38BDF8"),
+                FontSize = 11.5,
+                Margin = new Thickness(12, 0, 8, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Button refreshTargetsBtn = MakeModernButton("↻ Refresh Devices", "#1E293B", "#334155", async delegate { await RefreshTelemetryAsync(); });
+
+            Grid.SetColumn(tgtLabel, 0);
+            Grid.SetColumn(_adbTargetCombo, 1);
+            Grid.SetColumn(_adbTargetStatusText, 2);
+            Grid.SetColumn(refreshTargetsBtn, 3);
+            targetRow.Children.Add(tgtLabel);
+            targetRow.Children.Add(_adbTargetCombo);
+            targetRow.Children.Add(_adbTargetStatusText);
+            targetRow.Children.Add(refreshTargetsBtn);
+            tgs.Children.Add(targetRow);
+
+            Grid wifiRow = new Grid();
+            wifiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            wifiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            wifiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            wifiRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBlock wifiLbl = new TextBlock { Text = "Wi-Fi Phone IP:Port:", VerticalAlignment = VerticalAlignment.Center, Foreground = BrushFromHex("#CBD5E1"), FontSize = 12, Margin = new Thickness(0, 0, 8, 0) };
+            _wifiTargetBox = new TextBox
+            {
+                Background = BrushFromHex("#020617"),
+                Foreground = BrushFromHex("#F8FAFC"),
+                BorderBrush = BrushFromHex("#334155"),
+                Padding = new Thickness(8, 6, 8, 6),
+                FontSize = 12,
+                Text = "",
+                ToolTip = "Enter phone IP:Port (e.g. 192.168.1.50:5555) from Android Wireless Debugging or adb tcpip 5555"
+            };
+            Button connectWifiBtn = MakeModernButton("🔗 Connect Wi-Fi", "#0284C7", "#0369A1", async delegate { await ConnectWifiPhoneAsync(); });
+            connectWifiBtn.Margin = new Thickness(8, 0, 0, 0);
+            Button disconnectWifiBtn = MakeModernButton("✖ Disconnect", "#334155", "#475569", async delegate { await DisconnectWifiPhoneAsync(); });
+            disconnectWifiBtn.Margin = new Thickness(6, 0, 0, 0);
+
+            Grid.SetColumn(wifiLbl, 0);
+            Grid.SetColumn(_wifiTargetBox, 1);
+            Grid.SetColumn(connectWifiBtn, 2);
+            Grid.SetColumn(disconnectWifiBtn, 3);
+            wifiRow.Children.Add(wifiLbl);
+            wifiRow.Children.Add(_wifiTargetBox);
+            wifiRow.Children.Add(connectWifiBtn);
+            wifiRow.Children.Add(disconnectWifiBtn);
+            tgs.Children.Add(wifiRow);
+
+            targetCard.Child = tgs;
+            sp.Children.Add(targetCard);
+
             Border hwCard = MakeGlassCard(new Thickness(14));
             StackPanel hs = new StackPanel();
             hs.Children.Add(new TextBlock { Text = "🎮 Full Phone Hardware & System Remote", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = BrushFromHex("#F8FAFC"), Margin = new Thickness(0, 0, 0, 8) });
@@ -3110,14 +3365,24 @@ namespace DroidDesk
             _gpsLonBox = AddLabeledBox(gr, "Longitude", "88.3639");
             gr.Add(MakeModernButton("📍 Set GPS Fix", "#0F766E", "#115E59", async delegate
             {
-                if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first."); return; }
+                string guardMsg;
+                if (!AdbTargetHelper.GuardEmulatorOnlyCommand(_activeSerial, "GPS Mock (emu geo fix)", out guardMsg))
+                {
+                    AppendLog(guardMsg);
+                    return;
+                }
                 await RunProcessAsync(AdbExe, string.Format("-s {0} emu geo fix {1} {2}", _activeSerial, _gpsLonBox.Text.Trim(), _gpsLatBox.Text.Trim()));
                 AppendLog(string.Format("Set GPS coordinates to Lat={0}, Lon={1}.", _gpsLatBox.Text.Trim(), _gpsLonBox.Text.Trim()));
             }));
             gr.Add(MakeModernButton("📁 Push File -> Phone", "#334155", "#475569", async delegate { await PushFileToPhoneAsync(); }));
             gr.Add(MakeModernButton("🔋 Toggle Charging", "#334155", "#475569", async delegate
             {
-                if (string.IsNullOrEmpty(_activeSerial)) return;
+                string guardMsg;
+                if (!AdbTargetHelper.GuardEmulatorOnlyCommand(_activeSerial, "Virtual AC Charger (emu power ac)", out guardMsg))
+                {
+                    AppendLog(guardMsg);
+                    return;
+                }
                 await RunProcessAsync(AdbExe, string.Format("-s {0} emu power ac off", _activeSerial));
                 await Task.Delay(300);
                 await RunProcessAsync(AdbExe, string.Format("-s {0} emu power ac on", _activeSerial));
@@ -3536,6 +3801,7 @@ namespace DroidDesk
 
         private bool IsEmulatorForeground()
         {
+            if (string.IsNullOrEmpty(_activeSerial) || !AdbTargetHelper.IsEmulatorSerial(_activeSerial)) return false;
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
             uint pid;
@@ -3897,7 +4163,7 @@ namespace DroidDesk
 
         private void UpdateHudAndSidebar(bool forceRedraw)
         {
-            bool emuAlive = !string.IsNullOrEmpty(_activeSerial);
+            bool emuAlive = !string.IsNullOrEmpty(_activeSerial) && AdbTargetHelper.IsEmulatorSerial(_activeSerial);
             bool emuFg = emuAlive && !_editorOpen && IsEmulatorForeground();
             if (!emuFg)
             {
@@ -3986,7 +4252,7 @@ namespace DroidDesk
         {
             if (string.IsNullOrEmpty(_activeSerial))
             {
-                AppendLog("Launch the emulator first to run live Auto AI Keymapping.");
+                AppendLog("Connect a phone or launch the emulator first to run live Auto AI Keymapping.");
                 return;
             }
             AppendLog("🤖 Running Auto AI Keymap Analyzer (UI Tree + HUD Vision)...");
@@ -4145,6 +4411,112 @@ namespace DroidDesk
             _cachedEmuHwnd = procs.Length > 0 ? FindEmulatorWindowHandle() : IntPtr.Zero;
         }
 
+        private void UpdateAdbTargetCombo(List<AdbDeviceEntry> onlineEntries, string activeSerial)
+        {
+            if (_adbTargetCombo == null) return;
+            _updatingTargetCombo = true;
+            try
+            {
+                bool listChanged = (_adbTargetCombo.Items.Count != onlineEntries.Count);
+                if (!listChanged)
+                {
+                    for (int i = 0; i < onlineEntries.Count; i++)
+                    {
+                        if (!string.Equals(_adbTargetCombo.Items[i].ToString(), onlineEntries[i].Serial, StringComparison.OrdinalIgnoreCase))
+                        {
+                            listChanged = true;
+                            break;
+                        }
+                    }
+                }
+                if (listChanged)
+                {
+                    _adbTargetCombo.Items.Clear();
+                    for (int i = 0; i < onlineEntries.Count; i++)
+                    {
+                        _adbTargetCombo.Items.Add(onlineEntries[i].Serial);
+                    }
+                }
+                if (!string.IsNullOrEmpty(activeSerial))
+                {
+                    _adbTargetCombo.SelectedItem = activeSerial;
+                }
+                else
+                {
+                    _adbTargetCombo.SelectedIndex = -1;
+                }
+                if (_adbTargetStatusText != null)
+                {
+                    if (string.IsNullOrEmpty(activeSerial))
+                    {
+                        _adbTargetStatusText.Text = "No online ADB device";
+                        _adbTargetStatusText.Foreground = BrushFromHex("#94A3B8");
+                    }
+                    else if (AdbTargetHelper.IsEmulatorSerial(activeSerial))
+                    {
+                        _adbTargetStatusText.Text = "Android Emulator (QEMU TCP + ADB)";
+                        _adbTargetStatusText.Foreground = BrushFromHex("#34D399");
+                    }
+                    else
+                    {
+                        _adbTargetStatusText.Text = "Physical Phone (USB / Wi-Fi ADB)";
+                        _adbTargetStatusText.Foreground = BrushFromHex("#38BDF8");
+                    }
+                }
+            }
+            finally { _updatingTargetCombo = false; }
+        }
+
+        private async Task ConnectWifiPhoneAsync()
+        {
+            string raw = _wifiTargetBox != null ? _wifiTargetBox.Text : "";
+            string target;
+            string err;
+            if (!AdbTargetHelper.NormalizeWifiTarget(raw, out target, out err))
+            {
+                AppendLog(err);
+                return;
+            }
+            AppendLog("Connecting to Wi-Fi ADB phone at " + target + "...");
+            string res = await RunProcessAsync(AdbExe, "connect " + target);
+            string cleanRes = string.IsNullOrWhiteSpace(res) ? "No output" : res.Replace("\r", "").Replace("\n", " ");
+            AppendLog("ADB Wi-Fi: " + cleanRes);
+            if (cleanRes.IndexOf("connected to", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                cleanRes.IndexOf("already connected", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                _selectedTargetSerial = target;
+                _cachedGles = null;
+                _cachedModel = null;
+                _lastFgPackage = "";
+            }
+            await RefreshTelemetryAsync();
+        }
+
+        private async Task DisconnectWifiPhoneAsync()
+        {
+            string raw = _wifiTargetBox != null ? _wifiTargetBox.Text : "";
+            string target;
+            string err;
+            if (!string.IsNullOrWhiteSpace(raw) && AdbTargetHelper.NormalizeWifiTarget(raw, out target, out err))
+            {
+                string res = await RunProcessAsync(AdbExe, "disconnect " + target);
+                AppendLog("ADB Disconnect: " + res.Replace("\r", "").Replace("\n", " "));
+                if (string.Equals(_selectedTargetSerial, target, StringComparison.OrdinalIgnoreCase)) _selectedTargetSerial = null;
+            }
+            else if (!string.IsNullOrEmpty(_activeSerial) && !AdbTargetHelper.IsEmulatorSerial(_activeSerial) && _activeSerial.Contains(":"))
+            {
+                string res = await RunProcessAsync(AdbExe, "disconnect " + _activeSerial);
+                AppendLog("ADB Disconnect: " + res.Replace("\r", "").Replace("\n", " "));
+                _selectedTargetSerial = null;
+            }
+            else
+            {
+                AppendLog("Enter a Wi-Fi IP:Port to disconnect (or select a Wi-Fi phone target).");
+                return;
+            }
+            await RefreshTelemetryAsync();
+        }
+
         private async Task RefreshTelemetryAsync()
         {
             if (_isPolling) return;
@@ -4152,7 +4524,6 @@ namespace DroidDesk
             try
             {
                 RefreshEmuPidsCache();
-                ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
 
                 MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
                 if (GlobalMemoryStatusEx(mem))
@@ -4163,20 +4534,67 @@ namespace DroidDesk
                 }
 
                 string devicesOut = await RunProcessAsync(AdbExe, "devices");
-                Match m = Regex.Match(devicesOut, @"(emulator-(\d+))\s+(device|offline)");
+                List<AdbDeviceEntry> entries = AdbTargetHelper.ParseDevicesOutput(devicesOut);
+                List<AdbDeviceEntry> onlineEntries = new List<AdbDeviceEntry>();
+                bool anyOffline = false;
+                bool anyUnauthorized = false;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (entries[i].State == "device") onlineEntries.Add(entries[i]);
+                    else if (entries[i].State == "offline") anyOffline = true;
+                    else if (entries[i].State == "unauthorized" || entries[i].State == "authorizing") anyUnauthorized = true;
+                }
+                _lastOnlineDevices = onlineEntries;
+
+                string serial = AdbTargetHelper.SelectPreferredOnlineSerial(entries, _selectedTargetSerial);
+                UpdateAdbTargetCombo(onlineEntries, serial);
+
                 bool qemuRunning;
                 lock (_pidLock) { qemuRunning = _emuPids.Count > 0; }
 
-                if (m.Success && m.Groups[3].Value == "device")
+                if (!string.IsNullOrEmpty(serial))
                 {
-                    string serial = m.Groups[1].Value;
-                    int port;
-                    if (int.TryParse(m.Groups[2].Value, out port)) _touchClient.SetPort(port);
+                    bool isEmu = AdbTargetHelper.IsEmulatorSerial(serial);
+                    int port = isEmu ? AdbTargetHelper.ParseEmulatorPort(serial) : 0;
+                    _touchClient.SetTarget(isEmu, port);
 
-                    bool newlyConnected = (_activeSerial != serial);
+                    bool newlyConnected = !string.Equals(_activeSerial, serial, StringComparison.OrdinalIgnoreCase);
+                    if (newlyConnected)
+                    {
+                        _cachedGles = null;
+                        _cachedModel = null;
+                        _lastFgPackage = "";
+                        _selectedTargetSerial = serial;
+                        ReleaseAllInputState();
+                        if (isEmu) ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
+                    }
                     _activeSerial = serial;
                     _statusDot.Fill = BrushFromHex("#10B981");
-                    _statusText.Text = string.Format("Online ({0})", serial);
+                    _statusText.Text = string.Format("{0} ({1})", isEmu ? "Emulator" : "Phone", serial);
+
+                    if (!isEmu)
+                    {
+                        if (string.IsNullOrEmpty(_cachedModel))
+                        {
+                            string mdl = await RunProcessAsync(AdbExe, string.Format("-s {0} shell getprop ro.product.model", serial));
+                            _cachedModel = string.IsNullOrWhiteSpace(mdl) ? serial : mdl.Trim();
+                        }
+                        if (_deviceBadge != null)
+                        {
+                            _deviceBadge.Text = string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
+                        }
+                    }
+                    else if (newlyConnected && _deviceBadge != null)
+                    {
+                        DeviceProfile activeProf = null;
+                        for (int i = 0; i < _devicePresets.Count; i++)
+                        {
+                            if (_devicePresets[i].Id == _activeDeviceId) { activeProf = _devicePresets[i]; break; }
+                        }
+                        _deviceBadge.Text = activeProf != null
+                            ? string.Format("{0} ({1}x{2})", activeProf.Name, _guestWidth, _guestHeight)
+                            : string.Format("{0}x{1}", _guestWidth, _guestHeight);
+                    }
 
                     if (string.IsNullOrEmpty(_cachedGles))
                     {
@@ -4204,6 +4622,12 @@ namespace DroidDesk
                                 _gpuBadge.Foreground = BrushFromHex("#34D399");
                             }
                         }
+                        else if (!isEmu)
+                        {
+                            _cachedGles = "Physical Phone GPU";
+                            _gpuBadge.Text = "Physical Phone GPU";
+                            _gpuBadge.Foreground = BrushFromHex("#38BDF8");
+                        }
                     }
 
                     // Poll live guest display size + rotation & foreground app for auto-profile switch
@@ -4219,6 +4643,10 @@ namespace DroidDesk
                             {
                                 _guestWidth = cw;
                                 _guestHeight = ch;
+                                if (!isEmu && _deviceBadge != null && !string.IsNullOrEmpty(_cachedModel))
+                                {
+                                    _deviceBadge.Text = string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
+                                }
                             }
                         }
                         Match rm = Regex.Match(dispOut, @"mCurrentRotation=ROTATION_(\d+)");
@@ -4251,17 +4679,32 @@ namespace DroidDesk
 
                     if (newlyConnected) await RefreshAppsAsync();
                 }
-                else if (qemuRunning || (m.Success && m.Groups[3].Value == "offline"))
+                else if (qemuRunning || anyOffline)
                 {
+                    _touchClient.SetTarget(false, 0);
                     _activeSerial = null;
                     _cachedGles = null;
+                    _cachedModel = null;
                     _statusDot.Fill = BrushFromHex("#F59E0B");
                     _statusText.Text = "Booting Android...";
                 }
-                else
+                else if (anyUnauthorized)
                 {
+                    _touchClient.SetTarget(false, 0);
                     _activeSerial = null;
                     _cachedGles = null;
+                    _cachedModel = null;
+                    _statusDot.Fill = BrushFromHex("#F59E0B");
+                    _statusText.Text = "Allow USB Debug on Phone";
+                    _pkgBadge.Text = "Unauthorized";
+                }
+                else
+                {
+                    _touchClient.SetTarget(false, 0);
+                    _activeSerial = null;
+                    _cachedGles = null;
+                    _cachedModel = null;
+                    ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
                     _pkgBadge.Text = "Stopped";
                     _statusDot.Fill = BrushFromHex("#64748B");
                     _statusText.Text = "Ready to Launch";
@@ -4334,7 +4777,12 @@ namespace DroidDesk
 
         private async Task SaveAndCloseAsync()
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Emulator is not running."); return; }
+            string guardMsg;
+            if (!AdbTargetHelper.GuardEmulatorOnlyCommand(_activeSerial, "Save & Close (emu avd snapshot / emu kill)", out guardMsg))
+            {
+                AppendLog(guardMsg);
+                return;
+            }
             AppendLog("Saving Quick Boot snapshot (default_boot)...");
             await RunProcessAsync(AdbExe, string.Format("-s {0} emu avd snapshot save default_boot", _activeSerial));
             AppendLog("Closing emulator cleanly...");
@@ -4345,7 +4793,12 @@ namespace DroidDesk
 
         private async Task ColdRebootAsync()
         {
-            if (!string.IsNullOrEmpty(_activeSerial))
+            if (!string.IsNullOrEmpty(_activeSerial) && !AdbTargetHelper.IsEmulatorSerial(_activeSerial))
+            {
+                AppendLog(string.Format("Cold Reboot is emulator-only and will not stop physical phone ({0}).", _activeSerial));
+                return;
+            }
+            if (!string.IsNullOrEmpty(_activeSerial) && AdbTargetHelper.IsEmulatorSerial(_activeSerial))
             {
                 AppendLog("Stopping emulator for clean cold reboot...");
                 await RunProcessAsync(AdbExe, string.Format("-s {0} emu kill", _activeSerial));
@@ -4356,7 +4809,7 @@ namespace DroidDesk
 
         private async Task OpenPackageAsync(string pkg)
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Emulator is stopped — Launch Emulator first."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first."); return; }
             AppendLog("Launching " + pkg + "...");
             await RunProcessAsync(AdbExe, string.Format("-s {0} shell monkey -p {1} -c android.intent.category.LAUNCHER 1", _activeSerial, pkg));
         }
@@ -4484,21 +4937,30 @@ namespace DroidDesk
             UpdateConfigIniForDevice(prof);
             WriteUserIniForDevice(prof);
 
-            bool wasRunning = !string.IsNullOrEmpty(_activeSerial) || Process.GetProcessesByName("qemu-system-x86_64").Length > 0;
-            if (sameDims && wasRunning && !string.IsNullOrEmpty(_activeSerial))
+            string emuSerial = null;
+            for (int i = 0; i < _lastOnlineDevices.Count; i++)
             {
-                await RunProcessAsync(AdbExe, string.Format("-s {0} shell wm size reset", _activeSerial));
-                await RunProcessAsync(AdbExe, string.Format("-s {0} shell wm density {1}", _activeSerial, prof.Dpi));
+                if (_lastOnlineDevices[i].IsEmulator && _lastOnlineDevices[i].State == "device")
+                {
+                    emuSerial = _lastOnlineDevices[i].Serial;
+                    break;
+                }
+            }
+            bool wasEmuRunning = !string.IsNullOrEmpty(emuSerial) || Process.GetProcessesByName("qemu-system-x86_64").Length > 0;
+            if (sameDims && wasEmuRunning && !string.IsNullOrEmpty(emuSerial))
+            {
+                await RunProcessAsync(AdbExe, string.Format("-s {0} shell wm size reset", emuSerial));
+                await RunProcessAsync(AdbExe, string.Format("-s {0} shell wm density {1}", emuSerial, prof.Dpi));
                 ResizeEmulatorWindow(prof.WinWidth, prof.WinHeight);
                 AppendLog(string.Format("Applied {0} live without restart!", prof.Name));
                 return;
             }
 
-            if (wasRunning)
+            if (wasEmuRunning)
             {
-                AppendLog(string.Format("Applying {0} ({1}x{2}) — preserving userdata & restarting cleanly...", prof.Name, prof.Width, prof.Height));
-                if (!string.IsNullOrEmpty(_activeSerial))
-                    await RunProcessAsync(AdbExe, string.Format("-s {0} emu kill", _activeSerial));
+                AppendLog(string.Format("Applying {0} ({1}x{2}) — preserving userdata & restarting emulator cleanly...", prof.Name, prof.Width, prof.Height));
+                if (!string.IsNullOrEmpty(emuSerial))
+                    await RunProcessAsync(AdbExe, string.Format("-s {0} emu kill", emuSerial));
                 else
                     await RunProcessAsync(AdbExe, "emu kill");
 
@@ -4521,8 +4983,8 @@ namespace DroidDesk
             }
             catch { }
 
-            if (wasRunning) await LaunchEmulatorAsync(!sameDims);
-            else AppendLog(string.Format("Configured device [{0}] ({1}x{2}, {3}dpi) — click Launch Emulator.", prof.Name, prof.Width, prof.Height, prof.Dpi));
+            if (wasEmuRunning) await LaunchEmulatorAsync(!sameDims);
+            else AppendLog(string.Format("Configured emulator profile [{0}] ({1}x{2}, {3}dpi) — click Launch Emulator.", prof.Name, prof.Width, prof.Height, prof.Dpi));
         }
 
         private void WriteUserIniForDevice(DeviceProfile prof)
@@ -4625,7 +5087,7 @@ namespace DroidDesk
 
         private async Task RunAdbShellLogAsync(string shellCmd, string okMsg)
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first."); return; }
             await RunProcessAsync(AdbExe, string.Format("-s {0} shell {1}", _activeSerial, shellCmd));
             AppendLog(okMsg);
         }
@@ -4667,7 +5129,7 @@ namespace DroidDesk
 
         private async Task ToggleScreenRecordAsync()
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first."); return; }
             if (!_isRecording)
             {
                 _isRecording = true;
@@ -4700,7 +5162,7 @@ namespace DroidDesk
 
         private async Task PushFileToPhoneAsync()
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first."); return; }
             OpenFileDialog dlg = new OpenFileDialog();
             dlg.Title = "Select file to push to Android /sdcard/Download/";
             if (dlg.ShowDialog() == true)
@@ -4721,7 +5183,7 @@ namespace DroidDesk
 
         private async Task InstallApkPathAsync(string apkPath)
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first before installing an APK."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first before installing an APK."); return; }
             AppendLog("Installing " + System.IO.Path.GetFileName(apkPath) + "...");
             string res = await RunProcessAsync(AdbExe, string.Format("-s {0} install -r \"{1}\"", _activeSerial, apkPath));
             AppendLog("APK Result: " + res.Replace("\r", "").Replace("\n", " "));
@@ -4730,7 +5192,7 @@ namespace DroidDesk
 
         private async Task CaptureScreenshotAsync()
         {
-            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Start emulator first."); return; }
+            if (string.IsNullOrEmpty(_activeSerial)) { AppendLog("Connect a phone or launch emulator first."); return; }
             if (!Directory.Exists(ScreenshotDir)) Directory.CreateDirectory(ScreenshotDir);
             string outFile = System.IO.Path.Combine(ScreenshotDir, string.Format("snap_{0}.png", DateTime.Now.ToString("yyyyMMdd_HHmmss")));
             string serial = _activeSerial;
