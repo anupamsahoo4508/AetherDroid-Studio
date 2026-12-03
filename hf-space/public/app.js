@@ -116,10 +116,32 @@ const state = {
   bindings: [],
   aiSummary: 'Click "Auto AI Keymap" to inspect a scene and generate ready-to-play bindings.',
   draggingIdx: -1,
-  apiMode: false
+  draggingEnd: false,
+  apiMode: false,
+  bioPts: [],
+  keyIntervals: [],
+  lastKeyT: 0,
+  downT: 0,
+  clickDwellMs: 42
 };
 
+window.addEventListener('pointermove', (e) => {
+  if (state.bioPts.length < 32) {
+    state.bioPts.push({ x: Math.round(e.clientX), y: Math.round(e.clientY), t: Math.round(performance.now()) });
+  }
+}, { passive: true });
+window.addEventListener('pointerdown', () => { state.downT = performance.now(); }, { passive: true });
+window.addEventListener('pointerup', () => {
+  if (state.downT > 0) state.clickDwellMs = Math.max(12, Math.round(performance.now() - state.downT));
+}, { passive: true });
+window.addEventListener('keydown', () => {
+  const now = performance.now();
+  if (state.lastKeyT > 0 && state.keyIntervals.length < 20) state.keyIntervals.push(Math.round(now - state.lastKeyT));
+  state.lastKeyT = now;
+}, { passive: true });
+
 const elFrame = document.getElementById('device-frame');
+const elSwipeSvg = document.getElementById('swipe-svg');
 const elDeviceSelect = document.getElementById('device-select');
 const elSceneSelect = document.getElementById('scene-select');
 const elSceneTag = document.getElementById('scene-tag');
@@ -128,6 +150,10 @@ const elConfigPreview = document.getElementById('config-preview');
 const elHealthBadge = document.getElementById('health-badge');
 const elBtnAiMap = document.getElementById('btn-ai-map');
 const elBtnAddTap = document.getElementById('btn-add-tap');
+const elBtnAddWasd = document.getElementById('btn-add-wasd');
+const elBtnAddSwipe = document.getElementById('btn-add-swipe');
+const elBtnAddAim = document.getElementById('btn-add-aim');
+const elBtnAddZoom = document.getElementById('btn-add-zoom');
 const elBtnDownload = document.getElementById('btn-download');
 
 function formatKeymapTxt(bindings) {
@@ -150,6 +176,9 @@ function formatKeymapTxt(bindings) {
       if (it.kind === 'MACRO') {
         return `MACRO|${it.vk || 70}|${it.label || 'Macro'}|${nx}|${ny}|${it.extra || `${nx},${ny}`}`;
       }
+      if (it.kind === 'ZOOM') {
+        return `ZOOM|${it.vk || 187}|${nx}|${ny}|${it.label || 'Zoom+'}`;
+      }
       return `TAP|${it.vk || 32}|${it.label || 'SPACE'}|${nx}|${ny}`;
     })
     .join('\n');
@@ -162,21 +191,64 @@ function renderDeviceFrame() {
   elFrame.classList.toggle('landscape', !isPortrait);
   elSceneTag.textContent = `${state.activeProfile.name} (${state.activeProfile.width}x${state.activeProfile.height}) • ${state.scene}`;
 
-  elFrame.querySelectorAll('.keycap').forEach((n) => n.remove());
+  elFrame.querySelectorAll('.keycap, .swipe-end-handle').forEach((n) => n.remove());
+  if (elSwipeSvg) elSwipeSvg.innerHTML = '';
 
   state.bindings.forEach((it, idx) => {
+    if (it.kind === 'SWIPE') {
+      const x2 = Number(it.x2 ?? it.nx);
+      const y2 = Number(it.y2 ?? Math.max(0.1, it.ny - 0.35));
+      if (elSwipeSvg) {
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', (it.nx * 100).toFixed(2));
+        line.setAttribute('y1', (it.ny * 100).toFixed(2));
+        line.setAttribute('x2', (x2 * 100).toFixed(2));
+        line.setAttribute('y2', (y2 * 100).toFixed(2));
+        line.setAttribute('stroke', '#2dd4bf');
+        line.setAttribute('stroke-width', '0.9');
+        line.setAttribute('stroke-dasharray', '2 1.5');
+        elSwipeSvg.appendChild(line);
+      }
+      const endHandle = document.createElement('div');
+      endHandle.className = 'swipe-end-handle';
+      endHandle.style.left = `${(x2 * 100).toFixed(2)}%`;
+      endHandle.style.top = `${(y2 * 100).toFixed(2)}%`;
+      endHandle.title = 'Drag swipe destination';
+      endHandle.addEventListener('pointerdown', (ev) => {
+        if (ev.button === 2) return;
+        ev.stopPropagation();
+        state.draggingIdx = idx;
+        state.draggingEnd = true;
+        endHandle.setPointerCapture(ev.pointerId);
+      });
+      elFrame.appendChild(endHandle);
+    }
+
     const cap = document.createElement('div');
     cap.className = `keycap ${it.kind.toLowerCase()}`;
     cap.style.left = `${(it.nx * 100).toFixed(2)}%`;
     cap.style.top = `${(it.ny * 100).toFixed(2)}%`;
     cap.textContent = it.kind === 'WASD' ? 'W\nA + D\nS' : it.label;
-    cap.title = 'Drag to reposition • Right-click to remove';
+    cap.title = 'Drag to move • Double-click to rename • Right-click to delete';
 
     cap.addEventListener('pointerdown', (ev) => {
       if (ev.button === 2) return;
       ev.stopPropagation();
       state.draggingIdx = idx;
+      state.draggingEnd = false;
       cap.setPointerCapture(ev.pointerId);
+    });
+
+    cap.addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+      if (it.kind === 'WASD' || it.kind === 'FIRE') return;
+      const next = window.prompt('Enter new key label (e.g. SPACE, E, Q, R, F, PgDn):', it.label);
+      if (next && next.trim()) {
+        const clean = next.trim().slice(0, 12);
+        it.label = clean;
+        if (clean.length === 1) it.vk = clean.toUpperCase().charCodeAt(0);
+        renderDeviceFrame();
+      }
     });
 
     cap.addEventListener('contextmenu', (ev) => {
@@ -197,14 +269,44 @@ elFrame.addEventListener('pointermove', (ev) => {
   const rect = elFrame.getBoundingClientRect();
   const nx = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(1, rect.width)));
   const ny = Math.max(0.05, Math.min(0.95, (ev.clientY - rect.top) / Math.max(1, rect.height)));
-  state.bindings[state.draggingIdx].nx = nx;
-  state.bindings[state.draggingIdx].ny = ny;
+  const it = state.bindings[state.draggingIdx];
+  if (it.kind === 'SWIPE' && state.draggingEnd) {
+    it.x2 = nx;
+    it.y2 = ny;
+  } else {
+    if (it.kind === 'SWIPE') {
+      const dx = nx - it.nx;
+      const dy = ny - it.ny;
+      it.x2 = Math.max(0.05, Math.min(0.95, Number(it.x2 ?? 0.5) + dx));
+      it.y2 = Math.max(0.05, Math.min(0.95, Number(it.y2 ?? 0.3) + dy));
+    }
+    it.nx = nx;
+    it.ny = ny;
+  }
   renderDeviceFrame();
 });
 
 window.addEventListener('pointerup', () => {
   state.draggingIdx = -1;
+  state.draggingEnd = false;
 });
+
+async function solveMicroPow(challenge) {
+  if (!challenge || !window.crypto?.subtle) return null;
+  const enc = new TextEncoder();
+  const reqBits = Number(challenge.difficultyBits || 8);
+  for (let nonce = 0; nonce < 50000; nonce++) {
+    const buf = await window.crypto.subtle.digest('SHA-256', enc.encode(`${challenge.prefix}:${nonce}`));
+    const bytes = new Uint8Array(buf);
+    let bits = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      if (bytes[i] === 0) bits += 8;
+      else { bits += Math.clz32(bytes[i]) - 24; break; }
+    }
+    if (bits >= reqBits) return { challenge, nonce };
+  }
+  return null;
+}
 
 async function runAiKeymap(sceneOverride = null) {
   const scene = sceneOverride || elSceneSelect.value;
@@ -213,10 +315,33 @@ async function runAiKeymap(sceneOverride = null) {
   let data = null;
   if (state.apiMode) {
     try {
+      const payload = {
+        scene,
+        orientation,
+        _agyClientSignals: {
+          webdriver: Boolean(navigator.webdriver),
+          languagesLength: Array.isArray(navigator.languages) ? navigator.languages.length : 1,
+          outerWidth: window.outerWidth || 1024,
+          outerHeight: window.outerHeight || 768
+        }
+      };
+      if (state.bioPts.length >= 4) {
+        payload._agyBiometrics = {
+          pointerEvents: state.bioPts,
+          keyIntervalsMs: state.keyIntervals,
+          clickDwellMs: state.clickDwellMs
+        };
+      }
+      const chRes = await fetch('/api/bot-challenge');
+      if (chRes.ok) {
+        const chJson = await chRes.json();
+        const solved = await solveMicroPow(chJson.challenge);
+        if (solved) payload._agyPow = solved;
+      }
       const res = await fetch('/api/ai-keymap', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ scene, orientation })
+        body: JSON.stringify(payload)
       });
       if (res.ok) data = await res.json();
     } catch {
@@ -254,6 +379,40 @@ elBtnAddTap.addEventListener('click', () => {
   state.bindings.push({ kind: 'TAP', vk: pick.vk, label: pick.label, nx: 0.5, ny: 0.5 });
   renderDeviceFrame();
 });
+
+if (elBtnAddWasd) {
+  elBtnAddWasd.addEventListener('click', () => {
+    if (!state.bindings.some((b) => b.kind === 'WASD')) {
+      state.bindings.push({ kind: 'WASD', vk: 0, label: 'WASD', nx: 0.18, ny: 0.68, radius: 0.11 });
+      renderDeviceFrame();
+    }
+  });
+}
+
+if (elBtnAddSwipe) {
+  elBtnAddSwipe.addEventListener('click', () => {
+    state.bindings.push({ kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.5, ny: 0.72, x2: 0.5, y2: 0.3 });
+    renderDeviceFrame();
+  });
+}
+
+if (elBtnAddAim) {
+  elBtnAddAim.addEventListener('click', () => {
+    if (!state.bindings.some((b) => b.kind === 'AIM')) {
+      state.bindings.push({ kind: 'AIM', vk: 112, label: 'F1 Aim', nx: 0.68, ny: 0.45, radius: 1.25 });
+      renderDeviceFrame();
+    }
+  });
+}
+
+if (elBtnAddZoom) {
+  elBtnAddZoom.addEventListener('click', () => {
+    if (!state.bindings.some((b) => b.kind === 'ZOOM')) {
+      state.bindings.push({ kind: 'ZOOM', vk: 187, label: 'Zoom+', nx: 0.5, ny: 0.5 });
+      renderDeviceFrame();
+    }
+  });
+}
 
 elBtnDownload.addEventListener('click', () => {
   const txt = formatKeymapTxt(state.bindings);

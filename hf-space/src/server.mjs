@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   UniversalSafeguardBot,
+  InvisibleBotWall,
   HARDENED_SECURITY_HEADERS,
   canonicalizeInputString
 } from '../safeguard-bot/src/index.mjs';
@@ -151,6 +152,8 @@ export function formatKeymapTxt(bindings = []) {
       lines.push(`FIRE|${nx}|${ny}`);
     } else if (it.kind === 'MACRO') {
       lines.push(`MACRO|${it.vk || 70}|${it.label || 'Macro'}|${nx}|${ny}|${it.extra || `${nx},${ny}`}`);
+    } else if (it.kind === 'ZOOM') {
+      lines.push(`ZOOM|${it.vk || 187}|${nx}|${ny}|${it.label || 'Zoom+'}`);
     } else {
       lines.push(`TAP|${it.vk || 32}|${it.label || 'SPACE'}|${nx}|${ny}`);
     }
@@ -169,6 +172,11 @@ const MIME_MAP = {
 
 export function createAppServer({ rulesPath = RULES_PATH } = {}) {
   const safeguard = new UniversalSafeguardBot(rulesPath);
+  const botWall = new InvisibleBotWall({
+    mitigationMode: 'HARD_BLOCK',
+    botRiskThreshold: 0.72,
+    pow: { difficultyBits: 8 }
+  });
 
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || '/', 'http://localhost');
@@ -190,7 +198,13 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
     let parsedBody = {};
     if (rawBody.trim().length > 0) {
       try {
-        parsedBody = JSON.parse(rawBody);
+        const decoded = JSON.parse(rawBody);
+        if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'INVALID_JSON_OBJECT' }));
+          return;
+        }
+        parsedBody = decoded;
       } catch {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'INVALID_JSON' }));
@@ -198,7 +212,7 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
       }
     }
 
-    // 1. Pass every request through UniversalSafeguardBot WAF
+    // 1. Pass every request through UniversalSafeguardBot WAF + InvisibleBotWall
     const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
     const inspection = safeguard.inspectRequest({
       method: req.method || 'GET',
@@ -232,6 +246,31 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
         })
       );
       return;
+    }
+
+    if (reqPath.startsWith('/api/')) {
+      const botVerdict = botWall.evaluateRequest({
+        method: req.method || 'GET',
+        path: reqPath,
+        headers: req.headers,
+        body: parsedBody,
+        ip
+      });
+      if (!botVerdict.allowed) {
+        res.writeHead(botVerdict.status || 403, {
+          ...baseHeaders,
+          'content-type': 'application/json; charset=utf-8'
+        });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            blockedBy: 'InvisibleBotWall',
+            reason: botVerdict.reason,
+            layers: botVerdict.triggeredLayers
+          })
+        );
+        return;
+      }
     }
 
     // 2. Agentic Web Endpoints: /llms.txt & /.well-known/agent.json
@@ -291,6 +330,13 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
     }
 
     // 3. API Routes
+    if (reqPath === '/api/bot-challenge') {
+      const challenge = botWall.pow.issueChallenge({ ip });
+      res.writeHead(200, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, challenge }));
+      return;
+    }
+
     if (reqPath === '/api/health') {
       res.writeHead(200, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
       res.end(
@@ -299,6 +345,7 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
           service: 'droiddesk-studio-showcase',
           version: '2.0.0',
           safeguard: 'active',
+          botWall: 'active',
           timestamp: new Date().toISOString()
         })
       );

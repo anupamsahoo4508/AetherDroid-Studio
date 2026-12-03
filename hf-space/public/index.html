@@ -64,16 +64,21 @@
         </select>
 
         <button id="btn-ai-map" type="button" class="btn btn-ai">🤖 Auto AI Keymap</button>
-        <button id="btn-add-tap" type="button" class="btn">+ Add Tap Key</button>
+        <button id="btn-add-tap" type="button" class="btn">+ Tap</button>
+        <button id="btn-add-wasd" type="button" class="btn">+ WASD</button>
+        <button id="btn-add-swipe" type="button" class="btn">+ Swipe</button>
+        <button id="btn-add-aim" type="button" class="btn">+ FPS Aim</button>
+        <button id="btn-add-zoom" type="button" class="btn">+ Zoom</button>
         <button id="btn-download" type="button" class="btn btn-emerald">⬇ Export keymap_Custom.txt</button>
       </div>
 
       <div class="stage-wrap">
         <div class="phone-stage-outer">
           <div id="device-frame" class="device-frame landscape" aria-label="Virtual phone keymap canvas">
+            <svg id="swipe-svg" class="swipe-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
             <div class="scene-backdrop">
               <span id="scene-tag" class="scene-label">Loading device...</span>
-              <span class="scene-label" style="align-self:flex-end;">Drag badges • Right-click to delete</span>
+              <span class="scene-label" style="align-self:flex-end;">Drag badges/handles • Double-click to rename • Right-click to delete</span>
             </div>
           </div>
         </div>

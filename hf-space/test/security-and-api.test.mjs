@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer, formatKeymapTxt, generateAiKeymapPreset } from '../src/server.mjs';
+import { InvisibleMicroPoW } from '../safeguard-bot/src/index.mjs';
 
 async function withServer(fn) {
   const srv = createAppServer();
@@ -108,10 +109,74 @@ test('HTML index serves strict script-src self CSP and HF frame-ancestors', asyn
   });
 });
 
+test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and replays', async () => {
+  await withServer(async (baseUrl) => {
+    const chRes = await fetch(`${baseUrl}/api/bot-challenge`, {
+      headers: { 'x-forwarded-for': '198.51.100.20' }
+    });
+    assert.equal(chRes.status, 200);
+    const chJson = await chRes.json();
+    assert.equal(chJson.ok, true);
+    assert.ok(chJson.challenge && chJson.challenge.signature);
+
+    const solver = new InvisibleMicroPoW();
+    const solved = solver.solveChallenge(chJson.challenge);
+    assert.equal(solved.solved, true);
+
+    const validRes = await fetch(`${baseUrl}/api/ai-keymap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
+      body: JSON.stringify({
+        scene: 'fps_shooter',
+        orientation: 'landscape',
+        _agyPow: { challenge: chJson.challenge, nonce: solved.nonce }
+      })
+    });
+    assert.equal(validRes.status, 200);
+
+    // Replay of same challenge must be blocked
+    const replayRes = await fetch(`${baseUrl}/api/ai-keymap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
+      body: JSON.stringify({
+        scene: 'fps_shooter',
+        orientation: 'landscape',
+        _agyPow: { challenge: chJson.challenge, nonce: solved.nonce }
+      })
+    });
+    assert.equal(replayRes.status, 403);
+
+    // Automation User-Agent blocked
+    const botUa = await fetch(`${baseUrl}/api/ai-keymap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'Playwright/1.45', 'x-forwarded-for': '198.51.100.21' },
+      body: JSON.stringify({ scene: 'moba' })
+    });
+    assert.equal(botUa.status, 403);
+
+    // Hidden honeypot trap field triggers instant block + quarantine
+    const hpRes = await fetch(`${baseUrl}/api/ai-keymap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.22' },
+      body: JSON.stringify({ scene: 'moba', _agy_hp_website: 'http://spam.example' })
+    });
+    assert.equal(hpRes.status, 403);
+
+    // Non-object JSON body rejected cleanly
+    const arrRes = await fetch(`${baseUrl}/api/ai-keymap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.23' },
+      body: '["bad"]'
+    });
+    assert.equal(arrRes.status, 400);
+  });
+});
+
 test('formatKeymapTxt produces valid DroidDesk line syntax', () => {
   const preset = generateAiKeymapPreset('fps_shooter', 'landscape');
-  const txt = formatKeymapTxt(preset.bindings);
+  const txt = formatKeymapTxt([...preset.bindings, { kind: 'ZOOM', vk: 187, label: 'Zoom+', nx: 0.5, ny: 0.5 }]);
   assert.match(txt, /^WASD\|/m);
   assert.match(txt, /^AIM\|/m);
   assert.match(txt, /^FIRE\|/m);
+  assert.match(txt, /^ZOOM\|/m);
 });

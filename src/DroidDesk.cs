@@ -24,9 +24,13 @@ namespace DroidDesk
 {
     public class AppMain
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         public static void Main()
         {
+            try { SetProcessDPIAware(); } catch { }
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             MainWindow win = new MainWindow();
@@ -165,9 +169,9 @@ namespace DroidDesk
                 Orientation = "landscape",
                 RamMb = 1536,
                 CpuCores = 4,
-                Scale = "1.18",
-                WinWidth = 1220,
-                WinHeight = 700,
+                Scale = "0.95",
+                WinWidth = 1000,
+                WinHeight = 610,
                 Manufacturer = "Samsung",
                 Model = "SM-X710",
                 Tagline = "Wide multi-pane tablet view for YouTube, Docs, and productivity"
@@ -498,6 +502,25 @@ namespace DroidDesk
                             });
                         }
                     }
+                    else if (kind == "ZOOM" && p.Length >= 4)
+                    {
+                        int vk;
+                        double nx, ny;
+                        if (int.TryParse(p[1], out vk) &&
+                            double.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out nx) &&
+                            double.TryParse(p[3], NumberStyles.Float, CultureInfo.InvariantCulture, out ny))
+                        {
+                            list.Add(new KeymapItem
+                            {
+                                Kind = "ZOOM",
+                                VkCode = vk,
+                                Label = p.Length >= 5 ? p[4] : "Pinch",
+                                NormX = Clamp01(nx),
+                                NormY = Clamp01(ny),
+                                NormRadius = 1.0
+                            });
+                        }
+                    }
                 }
             }
             catch { }
@@ -542,6 +565,11 @@ namespace DroidDesk
                     lines.Add(string.Format(CultureInfo.InvariantCulture, "MACRO|{0}|{1}|{2:0.0000}|{3:0.0000}|{4}",
                         it.VkCode, SanitizeLabel(it.Label), Clamp01(it.NormX), Clamp01(it.NormY),
                         string.IsNullOrEmpty(it.Extra) ? string.Format(CultureInfo.InvariantCulture, "{0:0.0000},{1:0.0000}", Clamp01(it.NormX), Clamp01(it.NormY)) : it.Extra));
+                }
+                else if (it.Kind == "ZOOM")
+                {
+                    lines.Add(string.Format(CultureInfo.InvariantCulture, "ZOOM|{0}|{1:0.0000}|{2:0.0000}|{3}",
+                        it.VkCode, Clamp01(it.NormX), Clamp01(it.NormY), SanitizeLabel(it.Label)));
                 }
             }
             File.WriteAllLines(GetProfilePath(profile), lines.ToArray(), Encoding.UTF8);
@@ -589,11 +617,20 @@ namespace DroidDesk
 
     public class EmulatorTouchClient : IDisposable
     {
-        private readonly Queue<string> _queue = new Queue<string>();
+        private class TouchCmd
+        {
+            public string Cmd;
+            public int CoalesceSlot = -1;
+        }
+
+        private readonly List<TouchCmd> _queue = new List<TouchCmd>();
         private readonly object _lock = new object();
         private readonly AutoResetEvent _signal = new AutoResetEvent(false);
         private volatile bool _running = true;
         private int _port = 5554;
+        private volatile int _guestRotation = 0; // 0=0, 1=90, 2=180, 3=270
+        private int _nextTrackingId = 100;
+        private readonly int[] _slotTracking = new int[10];
         private Thread _worker;
 
         private TcpClient _tcp;
@@ -607,6 +644,7 @@ namespace DroidDesk
 
         public EmulatorTouchClient()
         {
+            for (int i = 0; i < _slotTracking.Length; i++) _slotTracking[i] = -1;
             _worker = new Thread(WorkerLoop);
             _worker.IsBackground = true;
             _worker.Start();
@@ -621,69 +659,165 @@ namespace DroidDesk
             }
         }
 
+        public void SetGuestRotation(int rot)
+        {
+            _guestRotation = ((rot % 4) + 4) % 4;
+        }
+
+        private void NormToRaw(double nx, double ny, out int rx, out int ry)
+        {
+            double cx = Math.Max(0.0, Math.Min(1.0, nx));
+            double cy = Math.Max(0.0, Math.Min(1.0, ny));
+            double px, py;
+            int rot = _guestRotation;
+            if (rot == 1) { px = 1.0 - cy; py = cx; }
+            else if (rot == 2) { px = 1.0 - cx; py = 1.0 - cy; }
+            else if (rot == 3) { px = cy; py = 1.0 - cx; }
+            else { px = cx; py = cy; }
+
+            rx = Math.Max(0, Math.Min(32767, (int)Math.Round(px * 32767.0)));
+            ry = Math.Max(0, Math.Min(32767, (int)Math.Round(py * 32767.0)));
+        }
+
+        private void EnqueueInternal(string cmd, int coalesceSlot)
+        {
+            lock (_lock)
+            {
+                if (coalesceSlot >= 0)
+                {
+                    for (int i = _queue.Count - 1; i >= 0; i--)
+                    {
+                        if (_queue[i].CoalesceSlot == coalesceSlot)
+                        {
+                            _queue[i].Cmd = cmd;
+                            _signal.Set();
+                            return;
+                        }
+                    }
+                }
+                if (_queue.Count > 120) _queue.RemoveRange(0, _queue.Count - 60);
+                _queue.Add(new TouchCmd { Cmd = cmd, CoalesceSlot = coalesceSlot });
+            }
+            _signal.Set();
+        }
+
+        public void TouchDown(int slot, double nx, double ny)
+        {
+            if (slot < 0 || slot >= _slotTracking.Length) return;
+            int rx, ry;
+            NormToRaw(nx, ny, out rx, out ry);
+            int tid;
+            lock (_lock)
+            {
+                _nextTrackingId++;
+                if (_nextTrackingId > 60000) _nextTrackingId = 100;
+                tid = _nextTrackingId;
+                _slotTracking[slot] = tid;
+            }
+            string cmd = string.Format(
+                "event send EV_ABS:ABS_MT_SLOT:{0} EV_ABS:ABS_MT_TRACKING_ID:{1} EV_ABS:ABS_MT_POSITION_X:{2} EV_ABS:ABS_MT_POSITION_Y:{3} EV_ABS:ABS_MT_PRESSURE:1024 EV_SYN:0:0",
+                slot, tid, rx, ry);
+            EnqueueInternal(cmd, -1);
+        }
+
+        public void TouchMove(int slot, double nx, double ny)
+        {
+            if (slot < 0 || slot >= _slotTracking.Length) return;
+            int rx, ry;
+            NormToRaw(nx, ny, out rx, out ry);
+            string cmd = string.Format(
+                "event send EV_ABS:ABS_MT_SLOT:{0} EV_ABS:ABS_MT_POSITION_X:{1} EV_ABS:ABS_MT_POSITION_Y:{2} EV_SYN:0:0",
+                slot, rx, ry);
+            EnqueueInternal(cmd, slot);
+        }
+
+        public void TouchUp(int slot)
+        {
+            if (slot < 0 || slot >= _slotTracking.Length) return;
+            lock (_lock)
+            {
+                if (_slotTracking[slot] < 0) return;
+                _slotTracking[slot] = -1;
+            }
+            string cmd = string.Format("event send EV_ABS:ABS_MT_SLOT:{0} EV_ABS:ABS_MT_TRACKING_ID:-1 EV_SYN:0:0", slot);
+            EnqueueInternal(cmd, -1);
+        }
+
+        public void ReleaseAllSlots()
+        {
+            for (int s = 0; s < _slotTracking.Length; s++)
+            {
+                TouchUp(s);
+            }
+        }
+
         public void EnqueueMouse(int x, int y, int btn)
         {
             string cmd = string.Format("event mouse {0} {1} 0 {2}", x, y, btn);
-            lock (_lock)
-            {
-                if (_queue.Count > 80) _queue.Clear();
-                _queue.Enqueue(cmd);
-            }
-            _signal.Set();
+            EnqueueInternal(cmd, -1);
         }
 
         public void EnqueueTap(int x, int y)
         {
-            lock (_lock)
-            {
-                if (_queue.Count > 80) _queue.Clear();
-                _queue.Enqueue(string.Format("event mouse {0} {1} 0 1", x, y));
-                _queue.Enqueue("SLEEP:18");
-                _queue.Enqueue(string.Format("event mouse {0} {1} 0 0", x, y));
-            }
-            _signal.Set();
+            EnqueueInternal(string.Format("event mouse {0} {1} 0 1", x, y), -1);
+            EnqueueInternal("SLEEP:18", -1);
+            EnqueueInternal(string.Format("event mouse {0} {1} 0 0", x, y), -1);
         }
 
-        public void EnqueueSwipe(int x1, int y1, int x2, int y2, int steps, int stepDelayMs)
+        public void EnqueueSwipeNorm(int slot, double nx1, double ny1, double nx2, double ny2, int steps, int stepDelayMs)
         {
-            lock (_lock)
+            int s = Math.Max(3, Math.Min(14, steps));
+            TouchDown(slot, nx1, ny1);
+            for (int i = 1; i <= s; i++)
             {
-                if (_queue.Count > 80) _queue.Clear();
-                int s = Math.Max(3, Math.Min(16, steps));
-                for (int i = 0; i <= s; i++)
-                {
-                    int x = x1 + ((x2 - x1) * i) / s;
-                    int y = y1 + ((y2 - y1) * i) / s;
-                    _queue.Enqueue(string.Format("event mouse {0} {1} 0 1", x, y));
-                    _queue.Enqueue("SLEEP:" + stepDelayMs);
-                }
-                _queue.Enqueue(string.Format("event mouse {0} {1} 0 0", x2, y2));
+                double t = (double)i / s;
+                double cx = nx1 + (nx2 - nx1) * t;
+                double cy = ny1 + (ny2 - ny1) * t;
+                EnqueueInternal("SLEEP:" + stepDelayMs, -1);
+                int rx, ry;
+                NormToRaw(cx, cy, out rx, out ry);
+                EnqueueInternal(string.Format(
+                    "event send EV_ABS:ABS_MT_SLOT:{0} EV_ABS:ABS_MT_POSITION_X:{1} EV_ABS:ABS_MT_POSITION_Y:{2} EV_SYN:0:0",
+                    slot, rx, ry), -1);
             }
-            _signal.Set();
+            EnqueueInternal("SLEEP:" + stepDelayMs, -1);
+            TouchUp(slot);
         }
 
-        public void EnqueueSwipe(int x1, int y1, int x2, int y2)
+        public void EnqueuePinchZoom(double cx, double cy, bool zoomIn)
         {
-            EnqueueSwipe(x1, y1, x2, y2, 6, 12);
+            double dStart = zoomIn ? 0.05 : 0.16;
+            double dEnd = zoomIn ? 0.17 : 0.04;
+            int steps = 5;
+            TouchDown(8, cx - dStart, cy - dStart * 0.5);
+            TouchDown(9, cx + dStart, cy + dStart * 0.5);
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                double d = dStart + (dEnd - dStart) * t;
+                EnqueueInternal("SLEEP:14", -1);
+                int rx1, ry1, rx2, ry2;
+                NormToRaw(cx - d, cy - d * 0.5, out rx1, out ry1);
+                NormToRaw(cx + d, cy + d * 0.5, out rx2, out ry2);
+                EnqueueInternal(string.Format(
+                    "event send EV_ABS:ABS_MT_SLOT:8 EV_ABS:ABS_MT_POSITION_X:{0} EV_ABS:ABS_MT_POSITION_Y:{1} EV_ABS:ABS_MT_SLOT:9 EV_ABS:ABS_MT_POSITION_X:{2} EV_ABS:ABS_MT_POSITION_Y:{3} EV_SYN:0:0",
+                    rx1, ry1, rx2, ry2), -1);
+            }
+            EnqueueInternal("SLEEP:14", -1);
+            TouchUp(8);
+            TouchUp(9);
         }
 
-        public void EnqueueMacro(List<System.Windows.Point> guestPoints, int delayMs)
+        public void EnqueueMacroNorm(int slot, List<System.Windows.Point> normPoints, int delayMs)
         {
-            if (guestPoints == null || guestPoints.Count == 0) return;
-            lock (_lock)
+            if (normPoints == null || normPoints.Count == 0) return;
+            for (int i = 0; i < normPoints.Count; i++)
             {
-                if (_queue.Count > 80) _queue.Clear();
-                for (int i = 0; i < guestPoints.Count; i++)
-                {
-                    int x = (int)Math.Round(guestPoints[i].X);
-                    int y = (int)Math.Round(guestPoints[i].Y);
-                    _queue.Enqueue(string.Format("event mouse {0} {1} 0 1", x, y));
-                    _queue.Enqueue("SLEEP:20");
-                    _queue.Enqueue(string.Format("event mouse {0} {1} 0 0", x, y));
-                    if (i < guestPoints.Count - 1) _queue.Enqueue("SLEEP:" + Math.Max(25, delayMs));
-                }
+                TouchDown(slot, normPoints[i].X, normPoints[i].Y);
+                EnqueueInternal("SLEEP:22", -1);
+                TouchUp(slot);
+                if (i < normPoints.Count - 1) EnqueueInternal("SLEEP:" + Math.Max(25, delayMs), -1);
             }
-            _signal.Set();
         }
 
         private void WorkerLoop()
@@ -696,7 +830,11 @@ namespace DroidDesk
                     string cmd = null;
                     lock (_lock)
                     {
-                        if (_queue.Count > 0) cmd = _queue.Dequeue();
+                        if (_queue.Count > 0)
+                        {
+                            cmd = _queue[0].Cmd;
+                            _queue.RemoveAt(0);
+                        }
                     }
                     if (cmd == null) break;
 
@@ -868,7 +1006,7 @@ namespace DroidDesk
                     {
                         bottomTabs.Add(n);
                     }
-                    else if (n.Clickable && n.Area < (guestW * guestH) / 5 && n.Cy > 0.12 && n.Cy < 0.88)
+                    else if (n.Clickable && n.Area < (guestW * guestH) / 5 && (n.X2 - n.X1) < guestW * 0.58 && n.Cy > 0.12 && n.Cy < 0.88)
                     {
                         actionButtons.Add(n);
                     }
@@ -1027,40 +1165,56 @@ namespace DroidDesk
             try
             {
                 using (MemoryStream ms = new MemoryStream(pngBytes))
-                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(ms))
+                using (System.Drawing.Bitmap rawBmp = new System.Drawing.Bitmap(ms))
+                using (System.Drawing.Bitmap bmp = rawBmp.Clone(new System.Drawing.Rectangle(0, 0, rawBmp.Width, rawBmp.Height), System.Drawing.Imaging.PixelFormat.Format24bppRgb))
                 {
                     int w = bmp.Width;
                     int h = bmp.Height;
                     if (w < 64 || h < 64) return spots;
 
-                    // Scan right-half HUD grid (12x8 cells) for high local contrast/brightness HUD icons
-                    int gxStart = 7;
-                    int gxEnd = 12;
-                    int gyStart = 3;
-                    int gyEnd = 8;
+                    System.Drawing.Rectangle rect = new System.Drawing.Rectangle(0, 0, w, h);
+                    System.Drawing.Imaging.BitmapData bData = bmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                    int stride = Math.Abs(bData.Stride);
+                    byte[] rgb = new byte[stride * h];
+                    Marshal.Copy(bData.Scan0, rgb, 0, rgb.Length);
+                    bmp.UnlockBits(bData);
+
+                    // Scan 16x10 grid on right-side and lower action HUD zones using fast edge + luminance saliency
+                    int gridW = 16;
+                    int gridH = 10;
                     List<KeyValuePair<double, System.Windows.Point>> scored = new List<KeyValuePair<double, System.Windows.Point>>();
 
-                    for (int gy = gyStart; gy < gyEnd; gy++)
+                    for (int gy = 1; gy < gridH - 1; gy++)
                     {
-                        for (int gx = gxStart; gx < gxEnd; gx++)
+                        for (int gx = 9; gx < gridW; gx++)
                         {
-                            int px0 = (gx * w) / 12;
-                            int py0 = (gy * h) / 8;
-                            int px1 = ((gx + 1) * w) / 12;
-                            int py1 = ((gy + 1) * h) / 8;
+                            // Skip center aim zone
+                            if (gx >= 6 && gx <= 10 && gy >= 3 && gy <= 6) continue;
+
+                            int px0 = (gx * w) / gridW;
+                            int py0 = (gy * h) / gridH;
+                            int px1 = ((gx + 1) * w) / gridW;
+                            int py1 = ((gy + 1) * h) / gridH;
 
                             double sumLum = 0;
                             double sumSq = 0;
+                            double sumEdge = 0;
                             int samples = 0;
                             int stepX = Math.Max(2, (px1 - px0) / 8);
                             int stepY = Math.Max(2, (py1 - py0) / 8);
 
-                            for (int y = py0; y < py1; y += stepY)
+                            for (int y = py0 + 1; y < py1 - 1; y += stepY)
                             {
-                                for (int x = px0; x < px1; x += stepX)
+                                int rowOff = y * stride;
+                                for (int x = px0 + 1; x < px1 - 1; x += stepX)
                                 {
-                                    System.Drawing.Color c = bmp.GetPixel(x, y);
-                                    double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                                    int idx = rowOff + x * 3;
+                                    double lum = 0.114 * rgb[idx] + 0.587 * rgb[idx + 1] + 0.299 * rgb[idx + 2];
+                                    int idxR = rowOff + (x + 1) * 3;
+                                    double lumR = 0.114 * rgb[idxR] + 0.587 * rgb[idxR + 1] + 0.299 * rgb[idxR + 2];
+                                    int idxD = (y + 1) * stride + x * 3;
+                                    double lumD = 0.114 * rgb[idxD] + 0.587 * rgb[idxD + 1] + 0.299 * rgb[idxD + 2];
+                                    sumEdge += Math.Abs(lum - lumR) + Math.Abs(lum - lumD);
                                     sumLum += lum;
                                     sumSq += lum * lum;
                                     samples++;
@@ -1070,9 +1224,10 @@ namespace DroidDesk
                             {
                                 double mean = sumLum / samples;
                                 double variance = (sumSq / samples) - (mean * mean);
-                                double score = Math.Sqrt(Math.Max(0, variance)) + mean * 0.18;
-                                double nx = (gx + 0.5) / 12.0;
-                                double ny = (gy + 0.5) / 8.0;
+                                double edgeAvg = sumEdge / samples;
+                                double score = Math.Sqrt(Math.Max(0, variance)) + edgeAvg * 0.75 + mean * 0.12;
+                                double nx = (gx + 0.5) / gridW;
+                                double ny = (gy + 0.5) / gridH;
                                 scored.Add(new KeyValuePair<double, System.Windows.Point>(score, new System.Windows.Point(nx, ny)));
                             }
                         }
@@ -1205,9 +1360,14 @@ namespace DroidDesk
                 psi.CreateNoWindow = true;
                 using (Process p = Process.Start(psi))
                 {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(timeoutMs);
-                    return stdout ?? "";
+                    p.BeginErrorReadLine();
+                    Task<string> readOut = p.StandardOutput.ReadToEndAsync();
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    return readOut.Wait(1000) ? (readOut.Result ?? "") : "";
                 }
             }
             catch { return ""; }
@@ -1222,12 +1382,19 @@ namespace DroidDesk
                 psi.Arguments = args;
                 psi.UseShellExecute = false;
                 psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
                 psi.CreateNoWindow = true;
                 using (Process p = Process.Start(psi))
                 using (MemoryStream ms = new MemoryStream())
                 {
-                    p.StandardOutput.BaseStream.CopyTo(ms);
-                    p.WaitForExit(timeoutMs);
+                    p.BeginErrorReadLine();
+                    Task copyTask = p.StandardOutput.BaseStream.CopyToAsync(ms);
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return new byte[0];
+                    }
+                    copyTask.Wait(1500);
                     return ms.ToArray();
                 }
             }
@@ -1381,6 +1548,10 @@ namespace DroidDesk
                 else if (it.Kind == "MACRO")
                 {
                     AddBadgeLabel(cx, cy, "⚡ " + it.Label, isLit, "#A855F7");
+                }
+                else if (it.Kind == "ZOOM")
+                {
+                    AddBadgeLabel(cx, cy, "🔍 " + it.Label, isLit, "#10B981");
                 }
                 else
                 {
@@ -1649,6 +1820,38 @@ namespace DroidDesk
                 RedrawItems();
             }));
 
+            btns.Children.Add(MakeBarBtn("🔍 + Pinch Zoom", "#059669", delegate
+            {
+                bool hasZoom = false;
+                for (int i = 0; i < _items.Count; i++) { if (_items[i].Kind == "ZOOM") { hasZoom = true; break; } }
+                if (!hasZoom)
+                {
+                    _items.Add(new KeymapItem { Kind = "ZOOM", VkCode = 0xBB, Label = "Zoom+", NormX = 0.50, NormY = 0.50, NormRadius = 1.0 });
+                    RedrawItems();
+                    _promptBanner.Text = "Added Pinch Zoom (also works anytime with Ctrl + Mouse Wheel!).";
+                }
+                else
+                {
+                    _promptBanner.Text = "Pinch Zoom control already active — drag to center target.";
+                }
+            }));
+
+            btns.Children.Add(MakeBarBtn("🖱 R-Click Bind", "#334155", delegate
+            {
+                if (_waitingForKey)
+                {
+                    AssignKeyToPending(0x02);
+                }
+                else
+                {
+                    _pendingKind = "TAP";
+                    _pendingNormX = 0.90;
+                    _pendingNormY = 0.36;
+                    _rebindIndex = -1;
+                    AssignKeyToPending(0x02);
+                }
+            }));
+
             if (_aiCallback != null)
             {
                 Button aiBtn = null;
@@ -1792,10 +1995,23 @@ namespace DroidDesk
             }
 
             int vk = KeyInterop.VirtualKeyFromKey(k);
+            AssignKeyToPending(vk);
+        }
+
+        private void AssignKeyToPending(int vk)
+        {
             string label = KeymapStore.VkToLabel(vk);
 
             if (_rebindIndex >= 0 && _rebindIndex < _items.Count)
             {
+                for (int i = _items.Count - 1; i >= 0; i--)
+                {
+                    if (i != _rebindIndex && _items[i].VkCode == vk && _items[i].Kind == "TAP")
+                    {
+                        _items.RemoveAt(i);
+                        if (i < _rebindIndex) _rebindIndex--;
+                    }
+                }
                 _items[_rebindIndex].VkCode = vk;
                 _items[_rebindIndex].Label = _items[_rebindIndex].Kind == "MACRO" ? (label + " Combo") : label;
                 _waitingForKey = false;
@@ -1985,6 +2201,7 @@ namespace DroidDesk
                     if (it.Kind == "AIM") { bg = Color.FromArgb(230, 217, 119, 6); txt = "🎯 " + it.Label; }
                     else if (it.Kind == "FIRE") { bg = Color.FromArgb(230, 220, 38, 38); txt = "🔫 " + it.Label; }
                     else if (it.Kind == "MACRO") { bg = Color.FromArgb(230, 124, 58, 237); txt = "⚡ " + it.Label; }
+                    else if (it.Kind == "ZOOM") { bg = Color.FromArgb(230, 5, 150, 105); txt = "🔍 " + it.Label; }
 
                     Border chip = MakeChip(txt, bg);
                     AttachDragHandlers(chip, idx, false);
@@ -1997,6 +2214,13 @@ namespace DroidDesk
 
             if (_waitingForKey)
             {
+                double rx = _pendingNormX;
+                double ry = _pendingNormY;
+                if (_rebindIndex >= 0 && _rebindIndex < _items.Count)
+                {
+                    rx = _items[_rebindIndex].NormX;
+                    ry = _items[_rebindIndex].NormY;
+                }
                 Ellipse ring = new Ellipse
                 {
                     Width = 46,
@@ -2005,8 +2229,8 @@ namespace DroidDesk
                     StrokeThickness = 3,
                     Fill = new SolidColorBrush(Color.FromArgb(75, 56, 189, 248))
                 };
-                Canvas.SetLeft(ring, _pendingNormX * w - 23);
-                Canvas.SetTop(ring, _pendingNormY * h - 23);
+                Canvas.SetLeft(ring, rx * w - 23);
+                Canvas.SetTop(ring, ry * h - 23);
                 _canvas.Children.Add(ring);
             }
         }
@@ -2104,6 +2328,7 @@ namespace DroidDesk
 
         // Device Profiles widgets
         private List<DeviceProfile> _devicePresets;
+        private Dictionary<string, Border> _deviceCardBorders = new Dictionary<string, Border>();
         private string _activeDeviceId = "phone_classic";
         private TextBox _custWBox;
         private TextBox _custHBox;
@@ -2129,6 +2354,7 @@ namespace DroidDesk
         private List<KeymapItem> _activeBindings = new List<KeymapItem>();
         private int _guestWidth = 540;
         private int _guestHeight = 960;
+        private int _guestRotation = 0;
         private EmulatorTouchClient _touchClient;
         private KeymapHudWindow _hudWindow;
         private PhoneSideBarWindow _sideBarWindow;
@@ -2149,7 +2375,12 @@ namespace DroidDesk
         private IntPtr _mouseHookId = IntPtr.Zero;
         private LowLevelMouseProc _mouseHookProc;
         private HashSet<int> _heldKeys = new HashSet<int>();
+        private Dictionary<int, int> _vkToSlot = new Dictionary<int, int>();
+        private int _nextTapSlot = 4;
         private bool _wasdActive = false;
+        private bool _aimDown = false;
+        private double _aimCurNx = 0.68;
+        private double _aimCurNy = 0.45;
         private int _lastMouseX = -1;
         private int _lastMouseY = -1;
         private bool _warpingMouse = false;
@@ -2211,6 +2442,9 @@ namespace DroidDesk
 
         [DllImport("user32.dll")]
         private static extern bool SetCursorPos(int X, int Y);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
@@ -2593,6 +2827,7 @@ namespace DroidDesk
                 cs.Children.Add(MakeModernButton("Apply " + prof.Name, "#2563EB", "#1D4ED8", async delegate { await ApplyDeviceProfileAsync(prof); }));
 
                 card.Child = cs;
+                _deviceCardBorders[prof.Id] = card;
                 Grid.SetRow(card, row);
                 Grid.SetColumn(card, col);
                 grid.Children.Add(card);
@@ -2601,6 +2836,7 @@ namespace DroidDesk
                 if (col >= 2) { col = 0; row++; }
             }
             sp.Children.Add(grid);
+            UpdateDeviceCardHighlights();
 
             // Custom Device Builder Card
             DeviceProfile custom = _devicePresets[_devicePresets.Count - 1];
@@ -3240,8 +3476,7 @@ namespace DroidDesk
         private void ToggleKeymapEnabled()
         {
             _keymapEnabled = !_keymapEnabled;
-            _heldKeys.Clear();
-            _wasdActive = false;
+            ReleaseAllInputState();
             if (!_keymapEnabled) _aimLocked = false;
             if (_btnKeymapToggle != null)
             {
@@ -3257,11 +3492,26 @@ namespace DroidDesk
         {
             _aimLocked = !_aimLocked;
             if (_aimLocked) _keymapEnabled = true;
+            else
+            {
+                _aimDown = false;
+                _touchClient.TouchUp(1);
+            }
             _lastMouseX = -1;
             _lastMouseY = -1;
             UpdateAimButtonUi();
             UpdateHudAndSidebar(true);
             AppendLog(_aimLocked ? "FPS Mouse Aim LOCKED (F1 to release)." : "FPS Mouse Aim released.");
+        }
+
+        private void ReleaseAllInputState()
+        {
+            bool hadAny = _heldKeys.Count > 0 || _wasdActive || _aimDown || _vkToSlot.Count > 0;
+            _heldKeys.Clear();
+            _vkToSlot.Clear();
+            _wasdActive = false;
+            _aimDown = false;
+            if (hadAny && _touchClient != null) _touchClient.ReleaseAllSlots();
         }
 
         private void UpdateAimButtonUi()
@@ -3300,24 +3550,30 @@ namespace DroidDesk
                 int msg = wParam.ToInt32();
                 MSLLHOOKSTRUCT ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
 
-                // Smooth Laptop Mouse Wheel -> Android Touch Swipe (when cursor is over emulator)!
+                // Smooth Laptop Mouse Wheel -> Android Touch Swipe (or Ctrl+Wheel -> 2-finger Pinch Zoom!)
                 if (msg == WM_MOUSEWHEEL)
                 {
                     Rect emuBounds = GetEmulatorClientBoundsScreenPx();
                     if (!emuBounds.IsEmpty && emuBounds.Contains(ms.pt.X, ms.pt.Y))
                     {
-                        if ((DateTime.UtcNow - _lastWheelSwipe).TotalMilliseconds > 85)
+                        if ((DateTime.UtcNow - _lastWheelSwipe).TotalMilliseconds > 80)
                         {
                             _lastWheelSwipe = DateTime.UtcNow;
                             int delta = (short)((ms.mouseData >> 16) & 0xffff);
-                            double normX = Math.Max(0.1, Math.Min(0.9, (ms.pt.X - emuBounds.Left) / Math.Max(1.0, emuBounds.Width)));
-                            int cx = (int)Math.Round(normX * _guestWidth);
-                            int yMid = _guestHeight / 2;
-                            int dist = Math.Max(90, _guestHeight / 4);
-                            if (delta > 0)
-                                _touchClient.EnqueueSwipe(cx, yMid - dist / 2, cx, yMid + dist / 2, 5, 10);
+                            double normX = Math.Max(0.10, Math.Min(0.90, (ms.pt.X - emuBounds.Left) / Math.Max(1.0, emuBounds.Width)));
+                            double normY = Math.Max(0.15, Math.Min(0.85, (ms.pt.Y - emuBounds.Top) / Math.Max(1.0, emuBounds.Height)));
+                            bool ctrlDown = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+                            if (ctrlDown)
+                            {
+                                _touchClient.EnqueuePinchZoom(normX, normY, delta > 0);
+                            }
                             else
-                                _touchClient.EnqueueSwipe(cx, yMid + dist / 2, cx, yMid - dist / 2, 5, 10);
+                            {
+                                if (delta > 0)
+                                    _touchClient.EnqueueSwipeNorm(4, normX, 0.36, normX, 0.64, 5, 10);
+                                else
+                                    _touchClient.EnqueueSwipeNorm(4, normX, 0.64, normX, 0.36, 5, 10);
+                            }
                         }
                         return (IntPtr)1;
                     }
@@ -3335,18 +3591,42 @@ namespace DroidDesk
                         {
                             int centerX = (int)(r.Left + r.Width / 2);
                             int centerY = (int)(r.Top + r.Height / 2);
+                            if (ms.pt.X == centerX && ms.pt.Y == centerY)
+                            {
+                                _lastMouseX = centerX;
+                                _lastMouseY = centerY;
+                                return (IntPtr)1;
+                            }
                             if (_lastMouseX >= 0)
                             {
                                 int dx = ms.pt.X - _lastMouseX;
                                 int dy = ms.pt.Y - _lastMouseY;
-                                if (Math.Abs(dx) > 1 || Math.Abs(dy) > 1)
+                                if (Math.Abs(dx) > 0 || Math.Abs(dy) > 0)
                                 {
                                     double sens = aim.NormRadius > 0.2 ? aim.NormRadius : 1.25;
-                                    int ax = (int)Math.Round(aim.NormX * _guestWidth);
-                                    int ay = (int)Math.Round(aim.NormY * _guestHeight);
-                                    int tx = Math.Max(10, Math.Min(_guestWidth - 10, ax + (int)(dx * sens)));
-                                    int ty = Math.Max(10, Math.Min(_guestHeight - 10, ay + (int)(dy * sens)));
-                                    _touchClient.EnqueueSwipe(ax, ay, tx, ty, 3, 6);
+                                    if (!_aimDown)
+                                    {
+                                        _aimCurNx = aim.NormX;
+                                        _aimCurNy = aim.NormY;
+                                        _touchClient.TouchDown(1, _aimCurNx, _aimCurNy);
+                                        _aimDown = true;
+                                    }
+                                    double scaleW = Math.Max(500.0, _guestWidth);
+                                    double scaleH = Math.Max(500.0, _guestHeight);
+                                    double nextNx = _aimCurNx + (dx * sens) / scaleW;
+                                    double nextNy = _aimCurNy + (dy * sens) / scaleH;
+                                    if (nextNx < 0.20 || nextNx > 0.88 || nextNy < 0.14 || nextNy > 0.86)
+                                    {
+                                        _touchClient.TouchUp(1);
+                                        _aimCurNx = aim.NormX;
+                                        _aimCurNy = aim.NormY;
+                                        _touchClient.TouchDown(1, _aimCurNx, _aimCurNy);
+                                        nextNx = Math.Max(0.20, Math.Min(0.88, _aimCurNx + (dx * sens) / scaleW));
+                                        nextNy = Math.Max(0.14, Math.Min(0.86, _aimCurNy + (dy * sens) / scaleH));
+                                    }
+                                    _aimCurNx = nextNx;
+                                    _aimCurNy = nextNy;
+                                    _touchClient.TouchMove(1, _aimCurNx, _aimCurNy);
                                 }
                             }
                             _warpingMouse = true;
@@ -3359,9 +3639,8 @@ namespace DroidDesk
                     }
                     else if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) && fire != null)
                     {
-                        int fx = (int)Math.Round(fire.NormX * _guestWidth);
-                        int fy = (int)Math.Round(fire.NormY * _guestHeight);
-                        _touchClient.EnqueueMouse(fx, fy, msg == WM_LBUTTONDOWN ? 1 : 0);
+                        if (msg == WM_LBUTTONDOWN) _touchClient.TouchDown(2, fire.NormX, fire.NormY);
+                        else _touchClient.TouchUp(2);
                         return (IntPtr)1;
                     }
                     else if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP)
@@ -3369,9 +3648,8 @@ namespace DroidDesk
                         KeymapItem rClick = FindItemByVk(0x02);
                         if (rClick != null)
                         {
-                            int rx = (int)Math.Round(rClick.NormX * _guestWidth);
-                            int ry = (int)Math.Round(rClick.NormY * _guestHeight);
-                            _touchClient.EnqueueMouse(rx, ry, msg == WM_RBUTTONDOWN ? 1 : 0);
+                            if (msg == WM_RBUTTONDOWN) _touchClient.TouchDown(3, rClick.NormX, rClick.NormY);
+                            else _touchClient.TouchUp(3);
                             return (IntPtr)1;
                         }
                     }
@@ -3398,6 +3676,17 @@ namespace DroidDesk
                 if (_activeBindings[i].VkCode == vk) return _activeBindings[i];
             }
             return null;
+        }
+
+        private int AllocateTapSlot(int vk)
+        {
+            int existing;
+            if (_vkToSlot.TryGetValue(vk, out existing)) return existing;
+            int slot = _nextTapSlot;
+            _nextTapSlot++;
+            if (_nextTapSlot > 7) _nextTapSlot = 4;
+            _vkToSlot[vk] = slot;
+            return slot;
         }
 
         private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -3462,24 +3751,23 @@ namespace DroidDesk
 
                             if (it.Kind == "TAP")
                             {
-                                int gx = (int)Math.Round(it.NormX * _guestWidth);
-                                int gy = (int)Math.Round(it.NormY * _guestHeight);
                                 if (isDown)
                                 {
                                     if (_heldKeys.Add(vk))
                                     {
-                                        _touchClient.EnqueueMouse(gx, gy, 1);
-                                        if (_wasdActive && wasd != null)
-                                        {
-                                            _touchClient.EnqueueMouse(gx, gy, 0);
-                                            UpdateWasdTouch(wasd);
-                                        }
+                                        int slot = AllocateTapSlot(vk);
+                                        _touchClient.TouchDown(slot, it.NormX, it.NormY);
                                     }
                                 }
                                 else
                                 {
                                     _heldKeys.Remove(vk);
-                                    if (!_wasdActive) _touchClient.EnqueueMouse(gx, gy, 0);
+                                    int slot;
+                                    if (_vkToSlot.TryGetValue(vk, out slot))
+                                    {
+                                        _touchClient.TouchUp(slot);
+                                        _vkToSlot.Remove(vk);
+                                    }
                                 }
                                 return (IntPtr)1;
                             }
@@ -3487,11 +3775,7 @@ namespace DroidDesk
                             {
                                 if (isDown && _heldKeys.Add(vk))
                                 {
-                                    _touchClient.EnqueueSwipe(
-                                        (int)Math.Round(it.NormX * _guestWidth),
-                                        (int)Math.Round(it.NormY * _guestHeight),
-                                        (int)Math.Round(it.X2 * _guestWidth),
-                                        (int)Math.Round(it.Y2 * _guestHeight));
+                                    _touchClient.EnqueueSwipeNorm(4, it.NormX, it.NormY, it.X2, it.Y2, 6, 12);
                                 }
                                 else if (isUp) _heldKeys.Remove(vk);
                                 return (IntPtr)1;
@@ -3500,8 +3784,17 @@ namespace DroidDesk
                             {
                                 if (isDown && _heldKeys.Add(vk))
                                 {
-                                    List<System.Windows.Point> pts = ParseMacroPoints(it);
-                                    _touchClient.EnqueueMacro(pts, 45);
+                                    List<System.Windows.Point> pts = ParseMacroNormPoints(it);
+                                    _touchClient.EnqueueMacroNorm(5, pts, 45);
+                                }
+                                else if (isUp) _heldKeys.Remove(vk);
+                                return (IntPtr)1;
+                            }
+                            else if (it.Kind == "ZOOM")
+                            {
+                                if (isDown && _heldKeys.Add(vk))
+                                {
+                                    _touchClient.EnqueuePinchZoom(it.NormX, it.NormY, true);
                                 }
                                 else if (isUp) _heldKeys.Remove(vk);
                                 return (IntPtr)1;
@@ -3513,7 +3806,7 @@ namespace DroidDesk
             return CallNextHookEx(_kbHookId, nCode, wParam, lParam);
         }
 
-        private List<System.Windows.Point> ParseMacroPoints(KeymapItem it)
+        private List<System.Windows.Point> ParseMacroNormPoints(KeymapItem it)
         {
             List<System.Windows.Point> pts = new List<System.Windows.Point>();
             if (!string.IsNullOrEmpty(it.Extra))
@@ -3527,11 +3820,11 @@ namespace DroidDesk
                         double.TryParse(xy[0], NumberStyles.Float, CultureInfo.InvariantCulture, out nx) &&
                         double.TryParse(xy[1], NumberStyles.Float, CultureInfo.InvariantCulture, out ny))
                     {
-                        pts.Add(new System.Windows.Point(nx * _guestWidth, ny * _guestHeight));
+                        pts.Add(new System.Windows.Point(KeymapStore.Clamp01(nx), KeymapStore.Clamp01(ny)));
                     }
                 }
             }
-            if (pts.Count == 0) pts.Add(new System.Windows.Point(it.NormX * _guestWidth, it.NormY * _guestHeight));
+            if (pts.Count == 0) pts.Add(new System.Windows.Point(it.NormX, it.NormY));
             return pts;
         }
 
@@ -3543,14 +3836,11 @@ namespace DroidDesk
             if (_heldKeys.Contains(0x41)) dx -= 1.0;
             if (_heldKeys.Contains(0x44)) dx += 1.0;
 
-            int cx = (int)Math.Round(wasd.NormX * _guestWidth);
-            int cy = (int)Math.Round(wasd.NormY * _guestHeight);
-
             if (dx == 0 && dy == 0)
             {
                 if (_wasdActive)
                 {
-                    _touchClient.EnqueueMouse(cx, cy, 0);
+                    _touchClient.TouchUp(0);
                     _wasdActive = false;
                 }
                 return;
@@ -3559,14 +3849,17 @@ namespace DroidDesk
             if (dx != 0 && dy != 0) { dx *= 0.7071; dy *= 0.7071; }
             if (!_wasdActive)
             {
-                _touchClient.EnqueueMouse(cx, cy, 1);
+                _touchClient.TouchDown(0, wasd.NormX, wasd.NormY);
                 _wasdActive = true;
             }
 
-            double r = (wasd.NormRadius > 0.01 ? wasd.NormRadius : 0.11) * Math.Min(_guestWidth, _guestHeight);
-            int tx = Math.Max(0, Math.Min(_guestWidth - 1, (int)Math.Round(cx + dx * r)));
-            int ty = Math.Max(0, Math.Min(_guestHeight - 1, (int)Math.Round(cy + dy * r)));
-            _touchClient.EnqueueMouse(tx, ty, 1);
+            double r = wasd.NormRadius > 0.01 ? wasd.NormRadius : 0.11;
+            double aspect = _guestHeight > 0 ? (double)Math.Min(_guestWidth, _guestHeight) : 540.0;
+            double rx = (r * aspect) / Math.Max(1.0, _guestWidth);
+            double ry = (r * aspect) / Math.Max(1.0, _guestHeight);
+            double tnx = Math.Max(0.01, Math.Min(0.99, wasd.NormX + dx * rx));
+            double tny = Math.Max(0.01, Math.Min(0.99, wasd.NormY + dy * ry));
+            _touchClient.TouchMove(0, tnx, tny);
         }
 
         private Rect GetEmulatorClientBoundsScreenPx()
@@ -3606,6 +3899,15 @@ namespace DroidDesk
         {
             bool emuAlive = !string.IsNullOrEmpty(_activeSerial);
             bool emuFg = emuAlive && !_editorOpen && IsEmulatorForeground();
+            if (!emuFg)
+            {
+                if (_aimLocked)
+                {
+                    _aimLocked = false;
+                    UpdateAimButtonUi();
+                }
+                ReleaseAllInputState();
+            }
             Rect r = emuAlive ? GetEmulatorClientBoundsDip() : Rect.Empty;
 
             // HUD Overlay
@@ -3810,9 +4112,21 @@ namespace DroidDesk
 
                     using (Process p = Process.Start(psi))
                     {
-                        string stdout = p.StandardOutput.ReadToEnd();
-                        string stderr = p.StandardError.ReadToEnd();
-                        p.WaitForExit(30000);
+                        StringBuilder errSb = new StringBuilder();
+                        p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                        {
+                            if (ev.Data != null) lock (errSb) { errSb.AppendLine(ev.Data); }
+                        };
+                        p.BeginErrorReadLine();
+                        Task<string> outTask = p.StandardOutput.ReadToEndAsync();
+                        if (!p.WaitForExit(30000))
+                        {
+                            try { p.Kill(); } catch { }
+                            return "TIMEOUT";
+                        }
+                        string stdout = outTask.Wait(1500) ? (outTask.Result ?? "") : "";
+                        string stderr;
+                        lock (errSb) { stderr = errSb.ToString(); }
                         return (stdout + "\n" + stderr).Trim();
                     }
                 }
@@ -3892,10 +4206,32 @@ namespace DroidDesk
                         }
                     }
 
-                    // Poll foreground app for auto-profile switch
+                    // Poll live guest display size + rotation & foreground app for auto-profile switch
                     _pollCounter++;
                     if (newlyConnected || (_pollCounter % 2 == 0))
                     {
+                        string dispOut = await RunProcessAsync(AdbExe, string.Format("-s {0} shell dumpsys window displays", serial));
+                        Match dm = Regex.Match(dispOut, @"cur=(\d+)x(\d+)");
+                        if (dm.Success)
+                        {
+                            int cw, ch;
+                            if (int.TryParse(dm.Groups[1].Value, out cw) && int.TryParse(dm.Groups[2].Value, out ch) && cw > 100 && ch > 100)
+                            {
+                                _guestWidth = cw;
+                                _guestHeight = ch;
+                            }
+                        }
+                        Match rm = Regex.Match(dispOut, @"mCurrentRotation=ROTATION_(\d+)");
+                        if (rm.Success)
+                        {
+                            int deg;
+                            if (int.TryParse(rm.Groups[1].Value, out deg))
+                            {
+                                _guestRotation = (deg / 90) % 4;
+                                _touchClient.SetGuestRotation(_guestRotation);
+                            }
+                        }
+
                         string fgPkg = await Task.Run(new Func<string>(delegate { return AiKeymapGenerator.DetectForegroundPackage(AdbExe, serial); }));
                         if (!string.IsNullOrEmpty(fgPkg))
                         {
@@ -4106,7 +4442,27 @@ namespace DroidDesk
             ReadGuestSizeFromConfig(out w, out h);
             _guestWidth = w;
             _guestHeight = h;
+            _guestRotation = w > h ? 0 : 0;
+            for (int i = 0; i < _devicePresets.Count; i++)
+            {
+                if (_devicePresets[i].Width == w && _devicePresets[i].Height == h)
+                {
+                    _activeDeviceId = _devicePresets[i].Id;
+                    break;
+                }
+            }
             if (_deviceBadge != null) _deviceBadge.Text = string.Format("{0}x{1}", w, h);
+            UpdateDeviceCardHighlights();
+        }
+
+        private void UpdateDeviceCardHighlights()
+        {
+            foreach (KeyValuePair<string, Border> kv in _deviceCardBorders)
+            {
+                bool active = (kv.Key == _activeDeviceId);
+                kv.Value.BorderBrush = BrushFromHex(active ? "#10B981" : "#1E293B");
+                kv.Value.BorderThickness = new Thickness(active ? 2.0 : 1.0);
+            }
         }
 
         private async Task ApplyDeviceProfileAsync(DeviceProfile prof)
@@ -4117,6 +4473,11 @@ namespace DroidDesk
             bool sameDims = (curW == prof.Width && curH == prof.Height);
 
             _activeDeviceId = prof.Id;
+            _guestWidth = prof.Width;
+            _guestHeight = prof.Height;
+            _guestRotation = 0;
+            _touchClient.SetGuestRotation(0);
+            UpdateDeviceCardHighlights();
             if (_deviceBadge != null) _deviceBadge.Text = string.Format("{0} ({1}x{2})", prof.Name, prof.Width, prof.Height);
             try { File.WriteAllText(ModeFile, prof.Orientation == "portrait" ? "Phone" : "Tablet", Encoding.UTF8); } catch { }
 
@@ -4272,8 +4633,35 @@ namespace DroidDesk
         private async Task SendTextToPhoneAsync(string raw)
         {
             if (string.IsNullOrEmpty(_activeSerial) || string.IsNullOrEmpty(raw)) return;
-            string escaped = raw.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace(" ", "%s");
-            await RunProcessAsync(AdbExe, string.Format("-s {0} shell input text \"{1}\"", _activeSerial, escaped));
+            string clean = raw.Replace("\r", "");
+            string[] lines = clean.Split('\n');
+            for (int li = 0; li < lines.Length; li++)
+            {
+                if (!string.IsNullOrEmpty(lines[li]))
+                {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < lines[li].Length; i++)
+                    {
+                        char c = lines[li][i];
+                        if (c == ' ') sb.Append("%s");
+                        else if (c == '\\' || c == '"' || c == '\'' || c == '$' || c == '`' || c == '&' ||
+                                 c == '|' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>' ||
+                                 c == '!' || c == '*' || c == '?' || c == '~' || c == '#')
+                        {
+                            sb.Append('\\').Append(c);
+                        }
+                        else if (c >= 32 && c <= 126) sb.Append(c);
+                    }
+                    if (sb.Length > 0)
+                    {
+                        await RunProcessAsync(AdbExe, string.Format("-s {0} shell input text {1}", _activeSerial, sb.ToString()));
+                    }
+                }
+                if (li < lines.Length - 1)
+                {
+                    await SendKeyEventAsync(66); // KEYCODE_ENTER
+                }
+            }
             AppendLog("Sent text to Android focus field.");
         }
 
