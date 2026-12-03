@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DroidDesk Studio v2.0 — Open-Source Android Hub, AI Keymapper & Device Lab</title>
+  <meta name="description" content="DroidDesk Studio is an ultra-lightweight open-source Windows control hub, BlueStacks-class keymapper, Auto-AI UI mapper, and virtual phone selector for the Android Emulator." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <span>📱 DroidDesk Studio</span>
+        <span class="brand-pill">v2.0 Open Source (MIT)</span>
+      </div>
+      <nav class="nav-links" aria-label="Primary links">
+        <span id="health-badge" class="btn">Checking WAF...</span>
+        <a class="btn" href="/llms.txt">llms.txt</a>
+        <a class="btn btn-primary" href="https://github.com/anupamsahoo4508/DroidDesk-Studio" target="_blank" rel="noopener noreferrer">GitHub Source</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <article class="card">
+        <span class="brand-pill">Zero Ads • &lt; 45 MB RAM • Built for Windows + Intel HD</span>
+        <h1>Modern Android Control, <span class="gradient-text">AI Auto-Keymapping</span> &amp; Phone Selector</h1>
+        <p class="muted">
+          Created as a fast, bloat-free open-source alternative to heavy commercial players.
+          Controls Google's official Android Emulator via direct QEMU TCP touch injection (<code>127.0.0.1:5554</code>)
+          and ADB Accessibility / HUD Saliency AI mapping.
+        </p>
+        <div class="kpi-grid">
+          <div class="kpi"><strong>~175 KB</strong><span>Native WPF Binary</span></div>
+          <div class="kpi"><strong>&lt; 2 ms</strong><span>TCP Touch Dispatch</span></div>
+          <div class="kpi"><strong>2-Stage AI</strong><span>UI Tree + Vision Map</span></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2 style="margin-top:0;font-size:1.1rem;">⚖ Copyright &amp; Open-Source Clarity</h2>
+        <p class="muted" style="font-size:0.88rem;">
+          <strong>Can you publish DroidDesk as your creation? Yes!</strong> You hold full MIT copyright to all original DroidDesk UI, keymapper, AI analyzer, device profile manager, and web tools.
+        </p>
+        <p class="muted" style="font-size:0.88rem;">
+          <strong>Strict Boundary:</strong> Proprietary Google Android SDK binaries (<code>emulator.exe</code>, <code>adb.exe</code>) and Play Store <code>.img</code> system images are <em>never</em> bundled in this repo — users install them from Google's official SDK.
+        </p>
+        <a class="btn btn-emerald" href="#playground">Try Interactive AI Keymap Studio ↓</a>
+      </article>
+    </section>
+
+    <section id="playground" class="card playground">
+      <h2 style="margin-top:0;font-size:1.25rem;">🎮 Interactive Virtual Phone &amp; Auto-AI Keymap Playground</h2>
+      <div class="toolbar">
+        <label for="device-select" class="muted" style="font-size:0.82rem;">Device:</label>
+        <select id="device-select" class="select-ctrl" aria-label="Select virtual Android device"></select>
+
+        <label for="scene-select" class="muted" style="font-size:0.82rem;">App Scene:</label>
+        <select id="scene-select" class="select-ctrl" aria-label="Select Android app scene">
+          <option value="fps_shooter">FPS Shooter (Landscape)</option>
+          <option value="moba">MOBA / Action RPG</option>
+          <option value="social_feed">Social / Browser Feed (Portrait)</option>
+          <option value="productivity">Productivity / Tablet</option>
+        </select>
+
+        <button id="btn-ai-map" type="button" class="btn btn-ai">🤖 Auto AI Keymap</button>
+        <button id="btn-add-tap" type="button" class="btn">+ Add Tap Key</button>
+        <button id="btn-download" type="button" class="btn btn-emerald">⬇ Export keymap_Custom.txt</button>
+      </div>
+
+      <div class="stage-wrap">
+        <div class="phone-stage-outer">
+          <div id="device-frame" class="device-frame landscape" aria-label="Virtual phone keymap canvas">
+            <div class="scene-backdrop">
+              <span id="scene-tag" class="scene-label">Loading device...</span>
+              <span class="scene-label" style="align-self:flex-end;">Drag badges • Right-click to delete</span>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <h3 style="margin:0 0 6px;font-size:0.95rem;color:#a78bfa;">AI Reasoning</h3>
+          <p id="ai-summary" class="muted" style="font-size:0.83rem;margin:0 0 10px;">Initializing...</p>
+          <h3 style="margin:0 0 4px;font-size:0.95rem;color:#38bdf8;">Generated DroidDesk Config</h3>
+          <pre id="config-preview" class="code-box"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bento-2">
+      <article class="card">
+        <h2 style="margin-top:0;font-size:1.1rem;">📊 DroidDesk v2.0 vs. BlueStacks</h2>
+        <table>
+          <thead>
+            <tr><th>Feature</th><th>DroidDesk Studio</th><th>BlueStacks</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Hub RAM Overhead</td><td class="badge-ok">&lt; 45 MB (175 KB exe)</td><td>350–600 MB + ads</td></tr>
+            <tr><td>Auto AI Keymap</td><td class="badge-ok">UI Tree + Vision Scan</td><td>Cloud/manual presets</td></tr>
+            <tr><td>Mouse Wheel Scroll</td><td class="badge-ok">Native Smooth Swipe</td><td>Supported</td></tr>
+            <tr><td>ARM-Only 3D Games</td><td>Stock x86_64 image</td><td class="badge-ok">Custom binary translator</td></tr>
+          </tbody>
+        </table>
+      </article>
+
+      <article class="card">
+        <h2 style="margin-top:0;font-size:1.1rem;">⚡ Quick Windows Build (Zero Dependencies)</h2>
+        <pre class="code-box">git clone https://github.com/anupamsahoo4508/DroidDesk-Studio
+cd DroidDesk-Studio
+scripts\build.cmd</pre>
+        <p class="muted" style="font-size:0.84rem;margin:0;">
+          Compiles directly with Windows built-in <code>.NET Framework 4.8 csc.exe</code>. Safe for 2-core laptops, Intel HD 4400 OpenGL ES 3.0, and custom D:\ drive installations.
+        </p>
+      </article>
+    </section>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

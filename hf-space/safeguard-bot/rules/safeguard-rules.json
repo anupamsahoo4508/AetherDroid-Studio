@@ -1,0 +1,122 @@
+{
+  "version": "1.1.0",
+  "evolutionGeneration": 19,
+  "updatedAt": "2026-12-03T05:46:36.946Z",
+  "honeypotPaths": [
+    "/.env",
+    "/wp-admin",
+    "/wp-login.php",
+    "/phpmyadmin",
+    "/.git/config",
+    "/actuator/env"
+  ],
+  "rateLimits": {
+    "defaultWindowMs": 60000,
+    "defaultMaxRequests": 120,
+    "authMaxRequests": 10,
+    "webhookMaxRequests": 60
+  },
+  "payloadLimits": {
+    "maxBodyBytes": 65536,
+    "maxJsonDepth": 12,
+    "maxKeyLength": 128
+  },
+  "invariants": {
+    "forbidNegativeAmounts": true,
+    "forbidNaNOrInfinite": true,
+    "requireIdempotencyOnMutations": true,
+    "requireWebhookSignatures": true,
+    "maxClockSkewMs": 300000
+  },
+  "customLearnedRules": [
+    {
+      "id": "RULE_IDOR_TENANT_ISOLATION",
+      "vector": "IDOR_CROSS_TENANT_PARAMETER_TAMPERING",
+      "type": "IDOR_TENANT_ISOLATION",
+      "severity": "CRITICAL",
+      "description": "Enforce strict tenant identity equality (`actorUserId === targetAccountUserId`) on all account-scoped operations.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_NUMERIC_AMOUNT_BOUNDARY_GUARD",
+      "vector": "NEGATIVE_NAN_AND_BIGINT_BOUNDARY_MUTATION",
+      "type": "NUMERIC_INVARIANT_GUARD",
+      "severity": "CRITICAL",
+      "description": "Reject negative, NaN, non-finite, fractional, or out-of-range BigInt currency/credit amounts before reaching business logic.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.931Z"
+    },
+    {
+      "id": "RULE_CONCURRENT_RACE_AND_IDEMPOTENCY_GUARD",
+      "vector": "CONCURRENT_RACE_CONDITION_DOUBLE_SPEND",
+      "type": "CONCURRENCY_IDEMPOTENCY_LOCK",
+      "severity": "CRITICAL",
+      "description": "Serialize per-account mutations and enforce idempotency key deduplication across concurrent Promise.all bursts.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_PROTO_POLLUTION_AND_NOSQLI_GUARD",
+      "vector": "PROTOTYPE_POLLUTION_AND_NOSQL_INJECTION",
+      "type": "DEEP_KEY_INSPECTOR",
+      "severity": "HIGH",
+      "description": "Block own-property `__proto__`, `constructor`, `prototype` keys and `$`-prefixed NoSQL query operators (`$where`, `$ne`, `$gt`).",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_CANONICAL_DOUBLE_ENCODE_HOMOGLYPH_GUARD",
+      "vector": "DOUBLE_ENCODED_AND_HOMOGLYPH_BYPASS",
+      "type": "CANONICAL_INPUT_FILTER",
+      "severity": "HIGH",
+      "description": "Canonicalize inputs via 12-pass URI decoding + Unicode NFKC normalization before matching XSS/SQLi signatures.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_WEBHOOK_SIGNATURE_AND_REPLAY_GUARD",
+      "vector": "PAYMENT_WEBHOOK_REPLAY_AND_SIGNATURE_TAMPERING",
+      "type": "WEBHOOK_SIGNATURE_REPLAY_GUARD",
+      "severity": "CRITICAL",
+      "description": "Require valid constant-time cryptographic webhook signatures (HMAC-SHA256 / CRC32) and deduplicate webhook event IDs before minting credits.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_AUTONOMOUS_VIRTUAL_PATCH_969DDCD22F",
+      "vector": "INVARIANT_VIOLATION_TOTAL_SUPPLY_MISMATCH",
+      "type": "AUTONOMOUS_VIRTUAL_PATCH",
+      "severity": "CRITICAL",
+      "description": "Auto-synthesized virtual patch blocking anomalous request on \"/api/v1/credits/synthetic-zero-day\" (Conservation law violated: sum(After)=797777 != sum(Before)=20000 (delta=+777777))",
+      "pattern": "^(?=[\\s\\S]*\"exploitMode\"\\s*:\\s*\"UNBACKED_MINT_OVERFLOW\")(?=[\\s\\S]*\"bonusMultiplier\"\\s*:\\s*999)[\\s\\S]*$",
+      "learnedAt": "2026-12-03T05:46:36.945Z"
+    },
+    {
+      "id": "RULE_WEB_AUTH_JWT_AND_OPEN_REDIRECT_SHIELD",
+      "vector": "WEB_AUTH_JWT_ALG_NONE_AND_OPEN_REDIRECT",
+      "type": "WEB_AUTH_SHIELD",
+      "severity": "CRITICAL",
+      "description": "Reject JWT alg:none / untrusted jku/x5u headers, OAuth open-redirect URIs, and client-supplied sessionId fixation.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    },
+    {
+      "id": "RULE_PAYMENT_PRIVILEGE_AND_CAPTURE_STATE_SHIELD",
+      "vector": "PAYMENT_PRIVILEGE_TAMPERING_AND_UNCAPTURED_MINT",
+      "type": "PAYMENT_INTEGRITY_SHIELD",
+      "severity": "CRITICAL",
+      "description": "Reject client-supplied `isPaid`, `paymentVerified`, `bypassSignature`, `creditsGranted`, and uncaptured `payment.authorized` minting attempts.",
+      "pattern": null,
+      "learnedAt": "2026-12-03T05:46:36.932Z"
+    }
+  ],
+  "cloudflareWafExpressions": {
+    "honeypotBlock": "(http.request.uri.path in {\"/.env\" \"/wp-admin\" \"/wp-login.php\" \"/phpmyadmin\" \"/.git/config\" \"/actuator/env\"})",
+    "traversalAndInjectionBlock": "(http.request.uri.path contains \"../\" or http.request.uri.query contains \"UNION SELECT\" or http.request.uri.query contains \"<script\" or http.request.uri.query contains \"$where\" or http.request.uri.query contains \"__proto__\" or http.request.uri.query contains \"redirect_uri=//\" or http.request.headers[\"authorization\"] contains \"eyJhbGciOiJub25l\")",
+    "customClauses": [
+      "(http.request.uri.path contains \"/webhooks/\" and not any(http.request.headers.names[*] == \"x-razorpay-signature\") and not any(http.request.headers.names[*] == \"paypal-transmission-sig\"))"
+    ],
+    "combinedExpression": "(http.request.uri.path in {\"/.env\" \"/wp-admin\" \"/wp-login.php\" \"/phpmyadmin\" \"/.git/config\" \"/actuator/env\"}) or (http.request.uri.path contains \"../\" or http.request.uri.query contains \"UNION SELECT\" or http.request.uri.query contains \"<script\" or http.request.uri.query contains \"$where\" or http.request.uri.query contains \"__proto__\" or http.request.uri.query contains \"redirect_uri=//\" or http.request.headers[\"authorization\"] contains \"eyJhbGciOiJub25l\") or (http.request.uri.path contains \"/webhooks/\" and not any(http.request.headers.names[*] == \"x-razorpay-signature\") and not any(http.request.headers.names[*] == \"paypal-transmission-sig\"))"
+  }
+}

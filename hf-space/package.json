@@ -1,0 +1,14 @@
+{
+  "name": "droiddesk-studio-showcase",
+  "version": "2.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Interactive showcase, AI keymap generator, and Safeguard-protected API for DroidDesk Studio",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/security-and-api.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

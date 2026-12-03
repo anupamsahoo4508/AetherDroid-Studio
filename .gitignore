@@ -1,0 +1,26 @@
+# DroidDesk Studio
+
+*.exe
+*.dll
+*.pdb
+*.obj
+*.img
+*.qcow2
+*.raw
+*.apk
+*.apkm
+*.xapk
+*.log
+*.tmp
+.env
+.env.*
+.emulator_console_auth_token
+node_modules/
+Sdk/
+avd/
+Screenshots/
+temp/
+cache/
+hardware-qemu.ini
+snapshots/
+userdata*
