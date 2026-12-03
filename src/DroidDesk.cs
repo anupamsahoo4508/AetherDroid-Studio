@@ -658,13 +658,14 @@ namespace DroidDesk
 
         public void SetTarget(bool isEmulator, int port)
         {
-            bool changed = (_enabled != isEmulator) || (isEmulator && port > 0 && _port != port);
-            _enabled = isEmulator;
-            if (isEmulator && port > 0)
+            bool enable = isEmulator && port > 0;
+            bool changed = (_enabled != enable) || (enable && _port != port);
+            _enabled = enable;
+            if (enable)
             {
                 _port = port;
             }
-            if (!isEmulator || changed)
+            if (!enable || changed)
             {
                 lock (_lock)
                 {
@@ -978,6 +979,7 @@ namespace DroidDesk
 
             string[] lines = devicesOut.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             Regex rx = new Regex(@"^\s*(\S+)\s+(device|offline|unauthorized|authorizing)\b", RegexOptions.IgnoreCase);
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < lines.Length; i++)
             {
                 string line = lines[i].Trim();
@@ -989,6 +991,7 @@ namespace DroidDesk
                 if (m.Success)
                 {
                     string serial = m.Groups[1].Value;
+                    if (!seen.Add(serial)) continue;
                     string state = m.Groups[2].Value.ToLowerInvariant();
                     bool isEmu = IsEmulatorSerial(serial);
                     list.Add(new AdbDeviceEntry
@@ -1049,12 +1052,13 @@ namespace DroidDesk
                 return false;
             }
             int colonIdx = s.LastIndexOf(':');
-            if (colonIdx > 0)
+            if (colonIdx > 0 && !s.EndsWith("]"))
             {
                 string host = s.Substring(0, colonIdx);
                 string portStr = s.Substring(colonIdx + 1);
                 int port;
-                if (!Regex.IsMatch(host, @"^[a-zA-Z0-9\.\-]+$") || !int.TryParse(portStr, out port) || port < 1 || port > 65535)
+                bool validHost = Regex.IsMatch(host, @"^[a-zA-Z0-9\.\-]+$") || Regex.IsMatch(host, @"^\[[0-9a-fA-F:%]+\]$");
+                if (!validHost || !int.TryParse(portStr, out port) || port < 1 || port > 65535)
                 {
                     error = "Invalid Wi-Fi Phone IP:Port (port must be 1-65535).";
                     return false;
@@ -1062,7 +1066,7 @@ namespace DroidDesk
                 normalized = host + ":" + port.ToString(CultureInfo.InvariantCulture);
                 return true;
             }
-            if (!Regex.IsMatch(s, @"^[a-zA-Z0-9\.\-]+$"))
+            if (!Regex.IsMatch(s, @"^[a-zA-Z0-9\.\-]+$") && !Regex.IsMatch(s, @"^\[[0-9a-fA-F:%]+\]$"))
             {
                 error = "Invalid Wi-Fi Phone IP or hostname.";
                 return false;
@@ -1496,11 +1500,14 @@ namespace DroidDesk
         {
             try
             {
-                string outTxt = RunAdb(adbExe, string.Format("-s {0} shell dumpsys window", serial), 3500);
+                string outTxt = RunAdb(adbExe, string.Format("-s {0} shell dumpsys window", serial), 4500);
                 Match m = Regex.Match(outTxt, @"mCurrentFocus=Window\{[^\}]*\s+([a-zA-Z0-9_\.]+)/");
                 if (m.Success) return m.Groups[1].Value;
                 Match m2 = Regex.Match(outTxt, @"mFocusedApp=.*?\s([a-zA-Z0-9_\.]+)/");
                 if (m2.Success) return m2.Groups[1].Value;
+                string actTxt = RunAdb(adbExe, string.Format("-s {0} shell dumpsys activity activities", serial), 3500);
+                Match m3 = Regex.Match(actTxt, @"(?:topResumedActivity|mResumedActivity)=ActivityRecord\{[^\}]*\s+([a-zA-Z0-9_\.]+)/");
+                if (m3.Success) return m3.Groups[1].Value;
             }
             catch { }
             return "com.android.launcher";
@@ -2528,6 +2535,7 @@ namespace DroidDesk
         private TextBox _gpsLonBox;
         private Button _btnScreenRec;
         private bool _isRecording = false;
+        private string _recordingSerial = null;
         private string _lastRecordGuestPath = "/sdcard/Movies/droiddesk_rec.mp4";
         private bool _darkModeGuest = false;
         private string _selectedTargetSerial = null;
@@ -2560,6 +2568,7 @@ namespace DroidDesk
         private string _lastFgPackage = "";
         private int _pollCounter = 0;
         private bool _isPolling = false;
+        private bool _refreshQueued = false;
         private DispatcherTimer _timer;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -4519,197 +4528,222 @@ namespace DroidDesk
 
         private async Task RefreshTelemetryAsync()
         {
-            if (_isPolling) return;
+            if (_isPolling)
+            {
+                _refreshQueued = true;
+                return;
+            }
             _isPolling = true;
             try
             {
-                RefreshEmuPidsCache();
-
-                MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
-                if (GlobalMemoryStatusEx(mem))
+                do
                 {
-                    double freeGb = mem.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
-                    double totalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
-                    _ramBadge.Text = string.Format("{0:0.00} / {1:0.00} GB Free", freeGb, totalGb);
-                }
+                    _refreshQueued = false;
+                    RefreshEmuPidsCache();
 
-                string devicesOut = await RunProcessAsync(AdbExe, "devices");
-                List<AdbDeviceEntry> entries = AdbTargetHelper.ParseDevicesOutput(devicesOut);
-                List<AdbDeviceEntry> onlineEntries = new List<AdbDeviceEntry>();
-                bool anyOffline = false;
-                bool anyUnauthorized = false;
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    if (entries[i].State == "device") onlineEntries.Add(entries[i]);
-                    else if (entries[i].State == "offline") anyOffline = true;
-                    else if (entries[i].State == "unauthorized" || entries[i].State == "authorizing") anyUnauthorized = true;
-                }
-                _lastOnlineDevices = onlineEntries;
-
-                string serial = AdbTargetHelper.SelectPreferredOnlineSerial(entries, _selectedTargetSerial);
-                UpdateAdbTargetCombo(onlineEntries, serial);
-
-                bool qemuRunning;
-                lock (_pidLock) { qemuRunning = _emuPids.Count > 0; }
-
-                if (!string.IsNullOrEmpty(serial))
-                {
-                    bool isEmu = AdbTargetHelper.IsEmulatorSerial(serial);
-                    int port = isEmu ? AdbTargetHelper.ParseEmulatorPort(serial) : 0;
-                    _touchClient.SetTarget(isEmu, port);
-
-                    bool newlyConnected = !string.Equals(_activeSerial, serial, StringComparison.OrdinalIgnoreCase);
-                    if (newlyConnected)
+                    MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
+                    if (GlobalMemoryStatusEx(mem))
                     {
+                        double freeGb = mem.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+                        double totalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+                        _ramBadge.Text = string.Format("{0:0.00} / {1:0.00} GB Free", freeGb, totalGb);
+                    }
+
+                    string devicesOut = await RunProcessAsync(AdbExe, "devices");
+                    List<AdbDeviceEntry> entries = AdbTargetHelper.ParseDevicesOutput(devicesOut);
+                    List<AdbDeviceEntry> onlineEntries = new List<AdbDeviceEntry>();
+                    bool anyOffline = false;
+                    bool anyUnauthorized = false;
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        if (entries[i].State == "device") onlineEntries.Add(entries[i]);
+                        else if (entries[i].State == "offline") anyOffline = true;
+                        else if (entries[i].State == "unauthorized" || entries[i].State == "authorizing") anyUnauthorized = true;
+                    }
+                    _lastOnlineDevices = onlineEntries;
+
+                    string requestedTarget = _selectedTargetSerial;
+                    string serial = AdbTargetHelper.SelectPreferredOnlineSerial(entries, requestedTarget);
+                    UpdateAdbTargetCombo(onlineEntries, serial);
+
+                    bool qemuRunning;
+                    lock (_pidLock) { qemuRunning = _emuPids.Count > 0; }
+
+                    if (!string.IsNullOrEmpty(serial))
+                    {
+                        bool isEmu = AdbTargetHelper.IsEmulatorSerial(serial);
+                        int port = isEmu ? AdbTargetHelper.ParseEmulatorPort(serial) : 0;
+                        _touchClient.SetTarget(isEmu, port);
+
+                        bool newlyConnected = !string.Equals(_activeSerial, serial, StringComparison.OrdinalIgnoreCase);
+                        if (newlyConnected)
+                        {
+                            _cachedGles = null;
+                            _cachedModel = null;
+                            _lastFgPackage = "";
+                            if (string.Equals(_selectedTargetSerial, requestedTarget, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _selectedTargetSerial = serial;
+                            }
+                            ReleaseAllInputState();
+                            if (isEmu) ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
+                        }
+                        _activeSerial = serial;
+                        _statusDot.Fill = BrushFromHex("#10B981");
+                        _statusText.Text = string.Format("{0} ({1})", isEmu ? "Emulator" : "Phone", serial);
+
+                        if (!isEmu)
+                        {
+                            if (string.IsNullOrEmpty(_cachedModel))
+                            {
+                                string mdl = await RunProcessAsync(AdbExe, string.Format("-s {0} shell getprop ro.product.model", serial));
+                                _cachedModel = string.IsNullOrWhiteSpace(mdl) ? serial : mdl.Trim();
+                            }
+                            if (_deviceBadge != null)
+                            {
+                                _deviceBadge.Text = newlyConnected
+                                    ? string.Format("📱 {0}", _cachedModel)
+                                    : string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
+                            }
+                        }
+                        else if (newlyConnected && _deviceBadge != null)
+                        {
+                            DeviceProfile activeProf = null;
+                            for (int i = 0; i < _devicePresets.Count; i++)
+                            {
+                                if (_devicePresets[i].Id == _activeDeviceId) { activeProf = _devicePresets[i]; break; }
+                            }
+                            _deviceBadge.Text = activeProf != null
+                                ? string.Format("{0} ({1}x{2})", activeProf.Name, _guestWidth, _guestHeight)
+                                : string.Format("{0}x{1}", _guestWidth, _guestHeight);
+                        }
+
+                        if (string.IsNullOrEmpty(_cachedGles))
+                        {
+                            string sf = await RunProcessAsync(AdbExe, string.Format("-s {0} shell dumpsys SurfaceFlinger", serial));
+                            string[] sfLines = sf.Split('\n');
+                            for (int i = 0; i < sfLines.Length; i++)
+                            {
+                                if (sfLines[i].IndexOf("GLES:", StringComparison.OrdinalIgnoreCase) >= 0) { _cachedGles = sfLines[i].Trim(); break; }
+                            }
+                            if (!string.IsNullOrEmpty(_cachedGles))
+                            {
+                                if (_cachedGles.IndexOf("SwiftShader", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    _gpuBadge.Text = "SwiftShader (SW)";
+                                    _gpuBadge.Foreground = BrushFromHex("#F59E0B");
+                                }
+                                else if (_cachedGles.IndexOf("Intel(R) HD Graphics", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    _gpuBadge.Text = "Intel HD 4400 (HW GL)";
+                                    _gpuBadge.Foreground = BrushFromHex("#34D399");
+                                }
+                                else
+                                {
+                                    _gpuBadge.Text = _cachedGles.Length > 28 ? _cachedGles.Substring(0, 28) + "..." : _cachedGles;
+                                    _gpuBadge.Foreground = BrushFromHex("#34D399");
+                                }
+                            }
+                            else if (!isEmu)
+                            {
+                                _cachedGles = "Physical Phone GPU";
+                                _gpuBadge.Text = "Physical Phone GPU";
+                                _gpuBadge.Foreground = BrushFromHex("#38BDF8");
+                            }
+                        }
+
+                        // Poll live guest display size + rotation & foreground app for auto-profile switch
+                        _pollCounter++;
+                        if (newlyConnected || (_pollCounter % 2 == 0))
+                        {
+                            string dispOut = await RunProcessAsync(AdbExe, string.Format("-s {0} shell dumpsys window displays", serial));
+                            Match dm = Regex.Match(dispOut, @"cur=(\d+)x(\d+)");
+                            if (!dm.Success)
+                            {
+                                string wmOut = await RunProcessAsync(AdbExe, string.Format("-s {0} shell wm size", serial));
+                                Match wmOv = Regex.Match(wmOut, @"Override size:\s*(\d+)x(\d+)");
+                                Match wmPh = Regex.Match(wmOut, @"Physical size:\s*(\d+)x(\d+)");
+                                dm = wmOv.Success ? wmOv : wmPh;
+                            }
+                            if (dm.Success)
+                            {
+                                int cw, ch;
+                                if (int.TryParse(dm.Groups[1].Value, out cw) && int.TryParse(dm.Groups[2].Value, out ch) && cw > 100 && ch > 100)
+                                {
+                                    _guestWidth = cw;
+                                    _guestHeight = ch;
+                                    if (!isEmu && _deviceBadge != null && !string.IsNullOrEmpty(_cachedModel))
+                                    {
+                                        _deviceBadge.Text = string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
+                                    }
+                                }
+                            }
+                            Match rm = Regex.Match(dispOut, @"mCurrentRotation=ROTATION_(\d+)");
+                            if (rm.Success)
+                            {
+                                int deg;
+                                if (int.TryParse(rm.Groups[1].Value, out deg))
+                                {
+                                    _guestRotation = (deg / 90) % 4;
+                                    _touchClient.SetGuestRotation(_guestRotation);
+                                }
+                            }
+
+                            string fgPkg = await Task.Run(new Func<string>(delegate { return AiKeymapGenerator.DetectForegroundPackage(AdbExe, serial); }));
+                            if (!string.IsNullOrEmpty(fgPkg))
+                            {
+                                _pkgBadge.Text = fgPkg;
+                                if (_autoAppSwitch && fgPkg != _lastFgPackage)
+                                {
+                                    _lastFgPackage = fgPkg;
+                                    string pkgProf = KeymapStore.GetAppProfileName(fgPkg);
+                                    if (File.Exists(KeymapStore.GetProfilePath(pkgProf)))
+                                    {
+                                        LoadKeymapProfile(pkgProf);
+                                        AppendLog("Auto-switched keymap to [" + pkgProf + "] for " + fgPkg);
+                                    }
+                                }
+                            }
+                        }
+
+                        if (newlyConnected && string.Equals(_selectedTargetSerial, serial, StringComparison.OrdinalIgnoreCase))
+                        {
+                            await RefreshAppsAsync();
+                        }
+                    }
+                    else if (qemuRunning || anyOffline)
+                    {
+                        _touchClient.SetTarget(false, 0);
+                        _activeSerial = null;
                         _cachedGles = null;
                         _cachedModel = null;
-                        _lastFgPackage = "";
-                        _selectedTargetSerial = serial;
-                        ReleaseAllInputState();
-                        if (isEmu) ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
+                        _statusDot.Fill = BrushFromHex("#F59E0B");
+                        _statusText.Text = "Booting Android...";
                     }
-                    _activeSerial = serial;
-                    _statusDot.Fill = BrushFromHex("#10B981");
-                    _statusText.Text = string.Format("{0} ({1})", isEmu ? "Emulator" : "Phone", serial);
-
-                    if (!isEmu)
+                    else if (anyUnauthorized)
                     {
-                        if (string.IsNullOrEmpty(_cachedModel))
-                        {
-                            string mdl = await RunProcessAsync(AdbExe, string.Format("-s {0} shell getprop ro.product.model", serial));
-                            _cachedModel = string.IsNullOrWhiteSpace(mdl) ? serial : mdl.Trim();
-                        }
-                        if (_deviceBadge != null)
-                        {
-                            _deviceBadge.Text = string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
-                        }
+                        _touchClient.SetTarget(false, 0);
+                        _activeSerial = null;
+                        _cachedGles = null;
+                        _cachedModel = null;
+                        _statusDot.Fill = BrushFromHex("#F59E0B");
+                        _statusText.Text = "Allow USB Debug on Phone";
+                        _pkgBadge.Text = "Unauthorized";
                     }
-                    else if (newlyConnected && _deviceBadge != null)
+                    else
                     {
-                        DeviceProfile activeProf = null;
-                        for (int i = 0; i < _devicePresets.Count; i++)
-                        {
-                            if (_devicePresets[i].Id == _activeDeviceId) { activeProf = _devicePresets[i]; break; }
-                        }
-                        _deviceBadge.Text = activeProf != null
-                            ? string.Format("{0} ({1}x{2})", activeProf.Name, _guestWidth, _guestHeight)
-                            : string.Format("{0}x{1}", _guestWidth, _guestHeight);
+                        _touchClient.SetTarget(false, 0);
+                        _activeSerial = null;
+                        _cachedGles = null;
+                        _cachedModel = null;
+                        ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
+                        _pkgBadge.Text = "Stopped";
+                        _statusDot.Fill = BrushFromHex("#64748B");
+                        _statusText.Text = "Ready to Launch";
+                        _gpuBadge.Text = "Mode: " + ReadGpuModeFromConfig();
                     }
-
-                    if (string.IsNullOrEmpty(_cachedGles))
-                    {
-                        string sf = await RunProcessAsync(AdbExe, string.Format("-s {0} shell dumpsys SurfaceFlinger", serial));
-                        string[] sfLines = sf.Split('\n');
-                        for (int i = 0; i < sfLines.Length; i++)
-                        {
-                            if (sfLines[i].IndexOf("GLES:", StringComparison.OrdinalIgnoreCase) >= 0) { _cachedGles = sfLines[i].Trim(); break; }
-                        }
-                        if (!string.IsNullOrEmpty(_cachedGles))
-                        {
-                            if (_cachedGles.IndexOf("SwiftShader", StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                _gpuBadge.Text = "SwiftShader (SW)";
-                                _gpuBadge.Foreground = BrushFromHex("#F59E0B");
-                            }
-                            else if (_cachedGles.IndexOf("Intel(R) HD Graphics", StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                _gpuBadge.Text = "Intel HD 4400 (HW GL)";
-                                _gpuBadge.Foreground = BrushFromHex("#34D399");
-                            }
-                            else
-                            {
-                                _gpuBadge.Text = _cachedGles.Length > 28 ? _cachedGles.Substring(0, 28) + "..." : _cachedGles;
-                                _gpuBadge.Foreground = BrushFromHex("#34D399");
-                            }
-                        }
-                        else if (!isEmu)
-                        {
-                            _cachedGles = "Physical Phone GPU";
-                            _gpuBadge.Text = "Physical Phone GPU";
-                            _gpuBadge.Foreground = BrushFromHex("#38BDF8");
-                        }
-                    }
-
-                    // Poll live guest display size + rotation & foreground app for auto-profile switch
-                    _pollCounter++;
-                    if (newlyConnected || (_pollCounter % 2 == 0))
-                    {
-                        string dispOut = await RunProcessAsync(AdbExe, string.Format("-s {0} shell dumpsys window displays", serial));
-                        Match dm = Regex.Match(dispOut, @"cur=(\d+)x(\d+)");
-                        if (dm.Success)
-                        {
-                            int cw, ch;
-                            if (int.TryParse(dm.Groups[1].Value, out cw) && int.TryParse(dm.Groups[2].Value, out ch) && cw > 100 && ch > 100)
-                            {
-                                _guestWidth = cw;
-                                _guestHeight = ch;
-                                if (!isEmu && _deviceBadge != null && !string.IsNullOrEmpty(_cachedModel))
-                                {
-                                    _deviceBadge.Text = string.Format("📱 {0} ({1}x{2})", _cachedModel, _guestWidth, _guestHeight);
-                                }
-                            }
-                        }
-                        Match rm = Regex.Match(dispOut, @"mCurrentRotation=ROTATION_(\d+)");
-                        if (rm.Success)
-                        {
-                            int deg;
-                            if (int.TryParse(rm.Groups[1].Value, out deg))
-                            {
-                                _guestRotation = (deg / 90) % 4;
-                                _touchClient.SetGuestRotation(_guestRotation);
-                            }
-                        }
-
-                        string fgPkg = await Task.Run(new Func<string>(delegate { return AiKeymapGenerator.DetectForegroundPackage(AdbExe, serial); }));
-                        if (!string.IsNullOrEmpty(fgPkg))
-                        {
-                            _pkgBadge.Text = fgPkg;
-                            if (_autoAppSwitch && fgPkg != _lastFgPackage)
-                            {
-                                _lastFgPackage = fgPkg;
-                                string pkgProf = KeymapStore.GetAppProfileName(fgPkg);
-                                if (File.Exists(KeymapStore.GetProfilePath(pkgProf)))
-                                {
-                                    LoadKeymapProfile(pkgProf);
-                                    AppendLog("Auto-switched keymap to [" + pkgProf + "] for " + fgPkg);
-                                }
-                            }
-                        }
-                    }
-
-                    if (newlyConnected) await RefreshAppsAsync();
                 }
-                else if (qemuRunning || anyOffline)
-                {
-                    _touchClient.SetTarget(false, 0);
-                    _activeSerial = null;
-                    _cachedGles = null;
-                    _cachedModel = null;
-                    _statusDot.Fill = BrushFromHex("#F59E0B");
-                    _statusText.Text = "Booting Android...";
-                }
-                else if (anyUnauthorized)
-                {
-                    _touchClient.SetTarget(false, 0);
-                    _activeSerial = null;
-                    _cachedGles = null;
-                    _cachedModel = null;
-                    _statusDot.Fill = BrushFromHex("#F59E0B");
-                    _statusText.Text = "Allow USB Debug on Phone";
-                    _pkgBadge.Text = "Unauthorized";
-                }
-                else
-                {
-                    _touchClient.SetTarget(false, 0);
-                    _activeSerial = null;
-                    _cachedGles = null;
-                    _cachedModel = null;
-                    ReadGuestSizeFromConfig(out _guestWidth, out _guestHeight);
-                    _pkgBadge.Text = "Stopped";
-                    _statusDot.Fill = BrushFromHex("#64748B");
-                    _statusText.Text = "Ready to Launch";
-                    _gpuBadge.Text = "Mode: " + ReadGpuModeFromConfig();
-                }
+                while (_refreshQueued);
             }
             finally { _isPolling = false; }
         }
@@ -4926,12 +4960,16 @@ namespace DroidDesk
             bool sameDims = (curW == prof.Width && curH == prof.Height);
 
             _activeDeviceId = prof.Id;
-            _guestWidth = prof.Width;
-            _guestHeight = prof.Height;
-            _guestRotation = 0;
-            _touchClient.SetGuestRotation(0);
+            bool physicalActive = !string.IsNullOrEmpty(_activeSerial) && !AdbTargetHelper.IsEmulatorSerial(_activeSerial);
+            if (!physicalActive)
+            {
+                _guestWidth = prof.Width;
+                _guestHeight = prof.Height;
+                _guestRotation = 0;
+                _touchClient.SetGuestRotation(0);
+                if (_deviceBadge != null) _deviceBadge.Text = string.Format("{0} ({1}x{2})", prof.Name, prof.Width, prof.Height);
+            }
             UpdateDeviceCardHighlights();
-            if (_deviceBadge != null) _deviceBadge.Text = string.Format("{0} ({1}x{2})", prof.Name, prof.Width, prof.Height);
             try { File.WriteAllText(ModeFile, prof.Orientation == "portrait" ? "Phone" : "Tablet", Encoding.UTF8); } catch { }
 
             UpdateConfigIniForDevice(prof);
@@ -4959,10 +4997,8 @@ namespace DroidDesk
             if (wasEmuRunning)
             {
                 AppendLog(string.Format("Applying {0} ({1}x{2}) — preserving userdata & restarting emulator cleanly...", prof.Name, prof.Width, prof.Height));
-                if (!string.IsNullOrEmpty(emuSerial))
-                    await RunProcessAsync(AdbExe, string.Format("-s {0} emu kill", emuSerial));
-                else
-                    await RunProcessAsync(AdbExe, "emu kill");
+                string killTarget = !string.IsNullOrEmpty(emuSerial) ? emuSerial : "emulator-5554";
+                await RunProcessAsync(AdbExe, string.Format("-s {0} emu kill", killTarget));
 
                 for (int k = 0; k < 30; k++)
                 {
@@ -5133,30 +5169,46 @@ namespace DroidDesk
             if (!_isRecording)
             {
                 _isRecording = true;
+                _recordingSerial = _activeSerial;
                 _btnScreenRec.Content = "⏹ Stop & Save MP4";
-                AppendLog("Screen recording started...");
-                string ser = _activeSerial;
+                AppendLog("Screen recording started on " + _recordingSerial + "...");
+                string ser = _recordingSerial;
+                await RunProcessAsync(AdbExe, string.Format("-s {0} shell mkdir -p /sdcard/Movies", ser));
                 await Task.Run(new Action(delegate
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo();
-                    psi.FileName = AdbExe;
-                    psi.Arguments = string.Format("-s {0} shell screenrecord --time-limit 180 {1}", ser, _lastRecordGuestPath);
-                    psi.UseShellExecute = false;
-                    psi.CreateNoWindow = true;
-                    Process.Start(psi);
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = AdbExe;
+                        psi.Arguments = string.Format("-s {0} shell screenrecord --time-limit 180 {1}", ser, _lastRecordGuestPath);
+                        psi.UseShellExecute = false;
+                        psi.CreateNoWindow = true;
+                        Process p = Process.Start(psi);
+                        if (p != null) p.Dispose();
+                    }
+                    catch { }
                 }));
             }
             else
             {
                 _isRecording = false;
                 _btnScreenRec.Content = "⏺ Record MP4";
-                await RunProcessAsync(AdbExe, string.Format("-s {0} shell pkill -l 2 screenrecord", _activeSerial));
+                string recSer = !string.IsNullOrEmpty(_recordingSerial) ? _recordingSerial : _activeSerial;
+                _recordingSerial = null;
+                await RunProcessAsync(AdbExe, string.Format("-s {0} shell pkill -2 screenrecord", recSer));
                 await Task.Delay(1200);
                 if (!Directory.Exists(ScreenshotDir)) Directory.CreateDirectory(ScreenshotDir);
                 string localMp4 = System.IO.Path.Combine(ScreenshotDir, string.Format("rec_{0}.mp4", DateTime.Now.ToString("yyyyMMdd_HHmmss")));
-                await RunProcessAsync(AdbExe, string.Format("-s {0} pull {1} \"{2}\"", _activeSerial, _lastRecordGuestPath, localMp4));
-                AppendLog("Saved recording: " + localMp4);
-                if (File.Exists(localMp4)) Process.Start("explorer.exe", string.Format("/select,\"{0}\"", localMp4));
+                string pullRes = await RunProcessAsync(AdbExe, string.Format("-s {0} pull {1} \"{2}\"", recSer, _lastRecordGuestPath, localMp4));
+                if (File.Exists(localMp4) && new FileInfo(localMp4).Length > 0)
+                {
+                    AppendLog("Saved recording: " + localMp4);
+                    Process.Start("explorer.exe", string.Format("/select,\"{0}\"", localMp4));
+                }
+                else
+                {
+                    AppendLog("Screen recording save failed: " + (string.IsNullOrWhiteSpace(pullRes) ? "No MP4 produced." : pullRes.Replace("\r", "").Replace("\n", " ")));
+                }
             }
         }
 
