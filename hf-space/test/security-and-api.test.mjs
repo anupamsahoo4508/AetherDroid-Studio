@@ -21,6 +21,7 @@ test('API health, device profiles, and agentic endpoints respond cleanly', async
     assert.equal(health.status, 200);
     const hJson = await health.json();
     assert.equal(hJson.ok, true);
+    assert.equal(hJson.service, 'aetherdroid-studio-showcase');
     assert.equal(hJson.safeguard, 'active');
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
 
@@ -31,7 +32,7 @@ test('API health, device profiles, and agentic endpoints respond cleanly', async
 
     const llms = await fetch(`${baseUrl}/llms.txt`);
     assert.equal(llms.status, 200);
-    assert.match(await llms.text(), /DroidDesk Studio/);
+    assert.match(await llms.text(), /AetherDroid Studio v3\.0/);
 
     const agent = await fetch(`${baseUrl}/.well-known/agent.json`);
     assert.equal(agent.status, 200);
@@ -40,9 +41,10 @@ test('API health, device profiles, and agentic endpoints respond cleanly', async
   });
 });
 
-test('POST /api/ai-keymap generates valid DroidDesk configs for all scenes', async () => {
+test('POST /api/ai-keymap generates clean AetherDroid configs without false aim on strategy_sim', async () => {
   await withServer(async (baseUrl) => {
     for (const [scene, orientation] of [
+      ['strategy_sim', 'landscape'],
       ['fps_shooter', 'landscape'],
       ['moba', 'landscape'],
       ['social_feed', 'portrait'],
@@ -56,8 +58,14 @@ test('POST /api/ai-keymap generates valid DroidDesk configs for all scenes', asy
       assert.equal(res.status, 200);
       const data = await res.json();
       assert.equal(data.ok, true);
-      assert.ok(data.bindings.length >= 4);
-      assert.ok(data.droidDeskConfigTxt.includes('|'));
+      assert.ok(data.bindings.length >= 3);
+      assert.ok(data.aetherConfigTxt.includes('|'));
+      if (scene === 'strategy_sim') {
+        assert.equal(data.bindings.some((b) => b.kind === 'AIM'), false);
+      }
+      if (scene === 'productivity' || scene === 'social_feed') {
+        assert.equal(data.bindings.some((b) => b.kind === 'SWIPE' && (b.label === 'PgUp' || b.label === 'PgDn')), false);
+      }
     }
   });
 });
@@ -88,7 +96,6 @@ test('UniversalSafeguardBot blocks honeypot, prototype pollution, XSS/SQLi, and 
     });
     assert.equal(honeypot.status, 403);
 
-    // Verify honeypot IP is quarantined on follow-up request
     const followUp = await fetch(`${baseUrl}/api/health`, {
       headers: { 'x-forwarded-for': '198.51.100.13' }
     });
@@ -96,7 +103,7 @@ test('UniversalSafeguardBot blocks honeypot, prototype pollution, XSS/SQLi, and 
   });
 });
 
-test('HTML index serves strict script-src self CSP and HF frame-ancestors', async () => {
+test('HTML index serves strict script-src self CSP and AetherDroid Studio v3.0', async () => {
   await withServer(async (baseUrl) => {
     const res = await fetch(`${baseUrl}/`);
     assert.equal(res.status, 200);
@@ -104,7 +111,7 @@ test('HTML index serves strict script-src self CSP and HF frame-ancestors', asyn
     assert.match(csp, /script-src 'self'/);
     assert.match(csp, /https:\/\/huggingface\.co/);
     const html = await res.text();
-    assert.match(html, /DroidDesk Studio/);
+    assert.match(html, /AetherDroid Studio/);
     assert.doesNotMatch(html, /<script>[^<]+<\/script>/i);
   });
 });
@@ -134,7 +141,6 @@ test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and
     });
     assert.equal(validRes.status, 200);
 
-    // Replay of same challenge must be blocked
     const replayRes = await fetch(`${baseUrl}/api/ai-keymap`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.20' },
@@ -146,7 +152,6 @@ test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and
     });
     assert.equal(replayRes.status, 403);
 
-    // Automation User-Agent blocked
     const botUa = await fetch(`${baseUrl}/api/ai-keymap`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'user-agent': 'Playwright/1.45', 'x-forwarded-for': '198.51.100.21' },
@@ -154,7 +159,6 @@ test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and
     });
     assert.equal(botUa.status, 403);
 
-    // Hidden honeypot trap field triggers instant block + quarantine
     const hpRes = await fetch(`${baseUrl}/api/ai-keymap`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.22' },
@@ -162,7 +166,6 @@ test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and
     });
     assert.equal(hpRes.status, 403);
 
-    // Non-object JSON body rejected cleanly
     const arrRes = await fetch(`${baseUrl}/api/ai-keymap`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.23' },
@@ -172,7 +175,7 @@ test('InvisibleBotWall issues/verifies micro-PoW and blocks bots, honeypots, and
   });
 });
 
-test('formatKeymapTxt produces valid DroidDesk line syntax', () => {
+test('formatKeymapTxt produces valid AetherDroid line syntax', () => {
   const preset = generateAiKeymapPreset('fps_shooter', 'landscape');
   const txt = formatKeymapTxt([...preset.bindings, { kind: 'ZOOM', vk: 187, label: 'Zoom+', nx: 0.5, ny: 0.5 }]);
   assert.match(txt, /^WASD\|/m);

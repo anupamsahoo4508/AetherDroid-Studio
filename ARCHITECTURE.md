@@ -1,24 +1,22 @@
-# DroidDesk Studio Architecture
+# AetherDroid Studio v3.0 Architecture
 
-## 1. Dual-Channel Control Plane
+## 1. Dual-Channel Low-Latency Input & 360° Rotation Plane
 
-1. **Low-Latency Input Injection (`127.0.0.1:5554`)**
-   - `EmulatorTouchClient` maintains a persistent `TcpClient` (`NoDelay = true`) authenticated once via `%USERPROFILE%\.emulator_console_auth_token`.
-   - Global `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks filter strictly on `IsEmulatorForeground()`, keeping Windows typing untouched outside the emulator.
-   - Touch events (`event mouse <x> <y> 0 <btn>`) avoid ADB shell spawn overhead (`< 2ms` dispatch).
-   - **Multi-Touch Recovery:** When `WASD` movement is held and a `TAP` key (`SPACE`, `E`) fires, the dispatcher taps and immediately restores the active `WASD` drag vector so movement never stalls.
+1. **10-Slot QEMU Multi-Touch & Console Bridge (`127.0.0.1:5554`)**
+   - `EmulatorTouchClient` maintains an authenticated `TcpClient` (`NoDelay = true`) dispatching rotation-aware `event send EV_ABS:ABS_MT_SLOT:...` events (`Slot 0` WASD, `Slot 1` continuous F1 FPS Aim, `Slot 2` Fire, `Slots 4..7` simultaneous Taps, `Slots 8..9` `Ctrl+Wheel` Pinch Zoom) plus `SendConsoleCommands(...)` for directional `rotate` steps.
+   - `KeyboardHookCallback` & `MouseHookCallback` provide `Alt+Click` quick-bind, `Ctrl+Alt+Left/Right` 90° rotation, `Ctrl+Shift+L` Panic Privacy Lock, Smart IME Auto-Typing bypass (`mInputShown=true`), and safe edge-track `PgUp`/`PgDn`/MouseWheel scrolling.
 
-2. **ADB Management & Telemetry Plane**
-   - Queries `adb devices`, `dumpsys SurfaceFlinger` (verifying hardware OpenGL vs SwiftShader), `dumpsys window` (per-app auto-profile switching), `pm list packages -3`, `screencap -p`, and `screenrecord`.
+2. **Multi-Target ADB & Physical Phone Plane (`AdbTargetHelper`)**
+   - Discovers both local emulators (`emulator-*`) and real physical phones (USB & `adb connect IP:Port` Wi-Fi), guarding emulator-only `emu` commands cleanly.
 
-## 2. Two-Stage Auto AI Keymapping (`AiKeymapGenerator`)
+## 2. Hybrid `AetherAiEngine` (Leaf UI Pruning + 3×3 Sobel Vision)
 
-- **Stage 1 — Android Accessibility Tree (`uiautomator dump`)**:
-  - Parses XML node bounds, `clickable`, `scrollable`, `editable`, `content-desc`, and `resource-id` to bind `PgUp`/`PgDn` swipes, `/` search focus, `ESC`/`Back`, `1..5` bottom navigation tabs, and primary FAB actions.
-- **Stage 2 — HUD Saliency Vision Fallback**:
-  - When OpenGL/Unity/Unreal games expose `<= 3` UI nodes, captures `screencap -p` into a `System.Drawing.Bitmap`, scores a `12x8` right-side grid by local luminance variance + brightness saliency, and places `WASD` + `F1 FPS Aim` + `L-Click Fire` + action keys on detected HUD clusters.
+- **Stage 1 — Framework Classifier + Leaf-Only UI Tree + NMS**:
+  - Identifies Flutter/InAppWebView, WebView, Unity/GLES, or Native Android UI; prunes enclosing clickable containers so only leaf nodes survive; suppresses overlaps with IoU > 0.35 NMS.
+- **Stage 2 — `LockBits` 3×3 Sobel Gradient + Radial Ring Vision**:
+  - Scans bottom/top navigation bars, left-thumb joystick radial symmetry, and right-corner action buttons without injecting spurious FPS reticles into strategy/management apps.
 
-## 3. Safe Device Profile Switching
+## 3. Crashpad Guardian & 8-Layer Security Fortress
 
-- Updates `hw.lcd.width`, `hw.lcd.height`, `hw.lcd.density`, `hw.initialOrientation`, `hw.ramSize`, `hw.cpu.ncore`, `hw.device.manufacturer`, and `hw.device.name` in `config.ini` plus `emulator-user.ini` scale/window placement.
-- Never deletes `userdata-qemu.img.qcow2`, preserving user accounts, Play Store logins, and installed apps.
+- **`CrashpadGuardian`**: Uses `QueryFullProcessImageName` to strictly scope cleanup to `D:\Android\Sdk\`, purging orphan handlers, bugreports, and stale AVD `.lock` files only when QEMU is stopped.
+- **`ApkSecurityScanner` & `AndroidSecurityAuditor`**: Pre-install SHA-256 + zip manifest permission scan, 8-point live security score, DoT Private DNS (`security.cloudflare-dns.com` / `dns.quad9.net`), AppOps privacy lockdown, `/proc/net/tcp` socket inspection, and Panic Lock.

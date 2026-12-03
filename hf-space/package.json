@@ -1,14 +1,11 @@
 {
-  "name": "droiddesk-studio-showcase",
-  "version": "2.0.0",
+  "name": "aetherdroid-studio-showcase",
+  "version": "3.0.0",
   "type": "module",
   "private": true,
-  "description": "Interactive showcase, AI keymap generator, and Safeguard-protected API for DroidDesk Studio",
+  "description": "AetherDroid Studio v3.0 interactive web showcase, AI Keymap Lab, and Security API protected by UniversalSafeguardBot.",
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test test/security-and-api.test.mjs"
-  },
-  "engines": {
-    "node": ">=22.0.0"
   }
 }

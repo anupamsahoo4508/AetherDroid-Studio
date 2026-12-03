@@ -1,8 +1,8 @@
 {
   "schemaVersion": "1.0",
-  "name": "DroidDesk Studio Showcase & AI Keymap Lab",
-  "description": "Interactive device profile explorer and Auto-AI Android keymap generator.",
-  "repository": "https://github.com/anupamsahoo4508/DroidDesk-Studio",
+  "name": "AetherDroid Studio v3.0 Showcase & AI Keymap Lab",
+  "description": "Interactive 360-rotatable device profile explorer, Sobel Auto-AI keymap generator, and Security Showcase.",
+  "repository": "https://github.com/anupamsahoo4508/AetherDroid-Studio",
   "license": "MIT",
-  "webmcpTools": ["droiddesk_generate_ai_keymap"]
+  "webmcpTools": ["aetherdroid_generate_ai_keymap"]
 }

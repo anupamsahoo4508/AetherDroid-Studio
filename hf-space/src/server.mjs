@@ -61,7 +61,7 @@ export const DEVICE_PROFILES = Object.freeze([
     orientation: 'landscape',
     ramMb: 1536,
     cpuCores: 4,
-    tagline: 'Wide multi-pane tablet view for YouTube, Docs, and browsing'
+    tagline: 'Wide multi-pane tablet view for YouTube, Docs & Strategy Sim games'
   }
 ]);
 
@@ -69,12 +69,31 @@ export function generateAiKeymapPreset(scene = 'fps_shooter', orientation = 'lan
   const cleanScene = canonicalizeInputString(String(scene || 'fps_shooter')).toLowerCase().trim();
   const isPortrait = String(orientation || '').toLowerCase() === 'portrait';
 
+  if (cleanScene === 'strategy_sim' || cleanScene === 'tycoon') {
+    return {
+      scene: 'strategy_sim',
+      genre: 'Strategy / Sim / Tycoon',
+      method: 'Sobel Gradient Bar Vision + Leaf-Pruned UI (Zero Spurious Aim)',
+      summary: 'Detected bottom nav icons (1-5), top menu (TAB), back (ESC), and primary CTA (SPACE). Native PgUp/PgDn/Wheel scroll works without clutter.',
+      bindings: [
+        { kind: 'TAP', vk: 49, label: '1', nx: 0.14, ny: 0.92 },
+        { kind: 'TAP', vk: 50, label: '2', nx: 0.32, ny: 0.92 },
+        { kind: 'TAP', vk: 51, label: '3', nx: 0.50, ny: 0.92 },
+        { kind: 'TAP', vk: 52, label: '4', nx: 0.68, ny: 0.92 },
+        { kind: 'TAP', vk: 53, label: '5', nx: 0.86, ny: 0.92 },
+        { kind: 'TAP', vk: 32, label: 'SPACE', nx: 0.84, ny: 0.76 },
+        { kind: 'TAP', vk: 9, label: 'TAB', nx: 0.92, ny: 0.09 },
+        { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.06, ny: 0.09 }
+      ]
+    };
+  }
+
   if (cleanScene === 'fps_shooter' || cleanScene === 'shooter') {
     return {
       scene: 'fps_shooter',
       genre: 'Landscape Action / FPS Shooter',
-      method: 'HUD Saliency Vision + Ergonomic Rig',
-      summary: 'Detected left-thumb movement pad, right-cluster fire/reload/crouch icons, and camera look zone -> Bound WASD + F1 FPS Aim + L-Click Fire.',
+      method: 'Sobel HUD Vision + Joystick Ring Rig',
+      summary: 'Detected left-thumb movement ring, right-cluster fire/reload/crouch icons, and look zone -> Bound WASD + F1 FPS Aim + L-Click Fire.',
       bindings: [
         { kind: 'WASD', vk: 0, label: 'WASD', nx: 0.17, ny: 0.70, radius: 0.11 },
         { kind: 'AIM', vk: 112, label: 'F1 Aim', nx: 0.68, ny: 0.45, radius: 1.25 },
@@ -107,11 +126,9 @@ export function generateAiKeymapPreset(scene = 'fps_shooter', orientation = 'lan
     return {
       scene: 'social_feed',
       genre: 'Portrait App / Social & Browser',
-      method: 'Android Accessibility UI Tree (uiautomator)',
-      summary: 'Detected scrollable feed container, top search input (/), bottom nav tabs (1-4), and Back button (ESC).',
+      method: 'Leaf-Pruned UI Tree (Clean Native Scroll)',
+      summary: 'Detected search (/), ESC back, and bottom nav tabs (1-4). PgUp/PgDn/MouseWheel scroll natively along safe edge without overlay clutter.',
       bindings: [
-        { kind: 'SWIPE', vk: 33, label: 'PgUp', nx: 0.50, ny: 0.28, x2: 0.50, y2: 0.76 },
-        { kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.50, ny: 0.76, x2: 0.50, y2: 0.28 },
         { kind: 'TAP', vk: 191, label: '/', nx: 0.48, ny: 0.08 },
         { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.10, ny: 0.08 },
         { kind: 'TAP', vk: 49, label: '1', nx: 0.15, ny: 0.93 },
@@ -125,14 +142,12 @@ export function generateAiKeymapPreset(scene = 'fps_shooter', orientation = 'lan
   return {
     scene: 'productivity',
     genre: 'Productivity / Tablet Browser',
-    method: 'Android Accessibility UI Tree',
-    summary: 'Bound smooth PgUp/PgDn scroll swipes, Search (/), Primary Action (SPACE), and Back.',
+    method: 'Leaf-Pruned UI Tree + Smart IME Shield',
+    summary: 'Bound clean Search (/), Primary Action (SPACE), and Back (ESC). PC-standard PgUp/PgDn & Wheel scroll natively with zero middle-screen arrows.',
     bindings: [
-      { kind: 'SWIPE', vk: 33, label: 'PgUp', nx: 0.50, ny: 0.30, x2: 0.50, y2: 0.74 },
-      { kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.50, ny: 0.74, x2: 0.50, y2: 0.30 },
       { kind: 'TAP', vk: 191, label: '/', nx: 0.45, ny: 0.10 },
       { kind: 'TAP', vk: 32, label: 'SPACE', nx: 0.50, ny: 0.52 },
-      { kind: 'TAP', vk: 8, label: 'Back', nx: 0.34, ny: 0.95 }
+      { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.06, ny: 0.08 }
     ]
   };
 }
@@ -182,7 +197,6 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
     const urlObj = new URL(req.url || '/', 'http://localhost');
     const reqPath = urlObj.pathname;
 
-    // Read body safely (up to 64 KB)
     const chunks = [];
     let totalBytes = 0;
     for await (const chunk of req) {
@@ -212,7 +226,6 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
       }
     }
 
-    // 1. Pass every request through UniversalSafeguardBot WAF + InvisibleBotWall
     const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '127.0.0.1';
     const inspection = safeguard.inspectRequest({
       method: req.method || 'GET',
@@ -227,24 +240,14 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
     const isHtmlPage = reqPath === '/' || reqPath === '/index.html';
     const baseHeaders = { ...HARDENED_SECURITY_HEADERS };
     if (isHtmlPage) {
-      // Allow Hugging Face Space iframe embedding safely while keeping strict CSP script-src 'self'
       delete baseHeaders['X-Frame-Options'];
       baseHeaders['Content-Security-Policy'] =
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' https://huggingface.co https://*.hf.space; base-uri 'self'; form-action 'self'";
     }
 
     if (!inspection.allowed) {
-      res.writeHead(inspection.statusCode || 403, {
-        ...baseHeaders,
-        'content-type': 'application/json; charset=utf-8'
-      });
-      res.end(
-        JSON.stringify({
-          ok: false,
-          blockedBy: 'UniversalSafeguardBot',
-          reason: inspection.reason
-        })
-      );
+      res.writeHead(inspection.statusCode || 403, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, blockedBy: 'UniversalSafeguardBot', reason: inspection.reason }));
       return;
     }
 
@@ -257,37 +260,26 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
         ip
       });
       if (!botVerdict.allowed) {
-        res.writeHead(botVerdict.status || 403, {
-          ...baseHeaders,
-          'content-type': 'application/json; charset=utf-8'
-        });
-        res.end(
-          JSON.stringify({
-            ok: false,
-            blockedBy: 'InvisibleBotWall',
-            reason: botVerdict.reason,
-            layers: botVerdict.triggeredLayers
-          })
-        );
+        res.writeHead(botVerdict.status || 403, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, blockedBy: 'InvisibleBotWall', reason: botVerdict.reason, layers: botVerdict.triggeredLayers }));
         return;
       }
     }
 
-    // 2. Agentic Web Endpoints: /llms.txt & /.well-known/agent.json
     if (reqPath === '/llms.txt') {
       const llms = [
-        '# DroidDesk Studio v2.0',
+        '# AetherDroid Studio v3.0',
         '',
-        '> Open-source, lightweight Windows Android Emulator Control Hub, BlueStacks-class Keymapper, Auto-AI UI Mapper, and Device Selector.',
+        '> Open-source, cyber-immune Windows Android Wrapper, Sobel AI Keymapper, 360° Smart-Fit Controller, Crashpad Guardian & Security Fortress.',
         '',
         '## Endpoints',
         '- `GET /api/health` — Live service health & Safeguard WAF status',
         '- `GET /api/device-profiles` — List supported virtual phone & tablet hardware presets',
-        '- `POST /api/ai-keymap` — Generate an Auto-AI keymap JSON + `keymap_Custom.txt` for a scene (`fps_shooter`, `moba`, `social_feed`, `productivity`)',
+        '- `POST /api/ai-keymap` — Generate an Auto-AI keymap JSON + config text (`strategy_sim`, `fps_shooter`, `moba`, `social_feed`, `productivity`)',
         '- `GET /.well-known/agent.json` — Machine-readable WebMCP / REST capability manifest',
         '',
         '## Source & License',
-        '- GitHub: https://github.com/anupamsahoo4508/DroidDesk-Studio (MIT License)',
+        '- GitHub: https://github.com/anupamsahoo4508/AetherDroid-Studio (MIT License)',
         '- External Google Android SDK / Play Store .img binaries are NOT bundled.'
       ].join('\n');
       res.writeHead(200, { ...baseHeaders, 'content-type': 'text/plain; charset=utf-8' });
@@ -300,16 +292,11 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
       res.end(
         JSON.stringify({
           schemaVersion: '1.0',
-          name: 'DroidDesk Studio Showcase & AI Keymap Lab',
-          description: 'Interactive device profile explorer and Auto-AI Android keymap generator.',
+          name: 'AetherDroid Studio Showcase & AI Keymap Lab',
+          description: 'Interactive 360-rotatable device profile explorer, Sobel Auto-AI keymap generator, and Security showcase.',
           auth: { type: 'none', publicRead: true },
           capabilities: [
-            {
-              name: 'list_device_profiles',
-              method: 'GET',
-              path: '/api/device-profiles',
-              description: 'Returns phone, gaming, and tablet hardware presets.'
-            },
+            { name: 'list_device_profiles', method: 'GET', path: '/api/device-profiles', description: 'Returns phone, gaming, and tablet hardware presets.' },
             {
               name: 'generate_ai_keymap',
               method: 'POST',
@@ -317,7 +304,7 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
               inputSchema: {
                 type: 'object',
                 properties: {
-                  scene: { type: 'string', enum: ['fps_shooter', 'moba', 'social_feed', 'productivity'] },
+                  scene: { type: 'string', enum: ['strategy_sim', 'fps_shooter', 'moba', 'social_feed', 'productivity'] },
                   orientation: { type: 'string', enum: ['landscape', 'portrait'] }
                 },
                 required: ['scene']
@@ -329,7 +316,6 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
       return;
     }
 
-    // 3. API Routes
     if (reqPath === '/api/bot-challenge') {
       const challenge = botWall.pow.issueChallenge({ ip });
       res.writeHead(200, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
@@ -339,16 +325,14 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
 
     if (reqPath === '/api/health') {
       res.writeHead(200, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          service: 'droiddesk-studio-showcase',
-          version: '2.0.0',
-          safeguard: 'active',
-          botWall: 'active',
-          timestamp: new Date().toISOString()
-        })
-      );
+      res.end(JSON.stringify({
+        ok: true,
+        service: 'aetherdroid-studio-showcase',
+        version: '3.0.0',
+        safeguard: 'active',
+        botWall: 'active',
+        timestamp: new Date().toISOString()
+      }));
       return;
     }
 
@@ -360,24 +344,22 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
 
     if (reqPath === '/api/ai-keymap' && req.method === 'POST') {
       const body = inspection.sanitizedBody || parsedBody || {};
-      const allowedScenes = new Set(['fps_shooter', 'shooter', 'moba', 'rpg', 'social_feed', 'runner', 'productivity']);
+      const allowedScenes = new Set(['strategy_sim', 'tycoon', 'fps_shooter', 'shooter', 'moba', 'rpg', 'social_feed', 'runner', 'productivity']);
       const rawScene = canonicalizeInputString(String(body.scene || 'fps_shooter')).toLowerCase().trim();
       const scene = allowedScenes.has(rawScene) ? rawScene : 'fps_shooter';
       const orientation = String(body.orientation || '').toLowerCase() === 'portrait' ? 'portrait' : 'landscape';
 
       const generated = generateAiKeymapPreset(scene, orientation);
       res.writeHead(200, { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          ...generated,
-          droidDeskConfigTxt: formatKeymapTxt(generated.bindings)
-        })
-      );
+      res.end(JSON.stringify({
+        ok: true,
+        ...generated,
+        aetherConfigTxt: formatKeymapTxt(generated.bindings),
+        droidDeskConfigTxt: formatKeymapTxt(generated.bindings)
+      }));
       return;
     }
 
-    // 4. Static Public Assets (Strict Path Containment)
     const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
     const resolved = path.resolve(PUBLIC_DIR, rel);
     if (!resolved.startsWith(PUBLIC_DIR + path.sep) && resolved !== path.join(PUBLIC_DIR, 'index.html')) {
@@ -406,12 +388,11 @@ export function createAppServer({ rulesPath = RULES_PATH } = {}) {
   return server;
 }
 
-// Start server if executed directly
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isDirectRun) {
   const port = Number(process.env.PORT || 7860);
   const srv = createAppServer();
   srv.listen(port, '0.0.0.0', () => {
-    console.log(`DroidDesk Studio Showcase listening on http://0.0.0.0:${port}`);
+    console.log(`AetherDroid Studio v3.0 Showcase listening on http://0.0.0.0:${port}`);
   });
 }

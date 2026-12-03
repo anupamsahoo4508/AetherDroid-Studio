@@ -1,58 +1,35 @@
 const FALLBACK_PROFILES = [
-  {
-    id: 'pixel8pro',
-    name: 'Google Pixel 8 Pro',
-    category: 'Modern Phone',
-    width: 540,
-    height: 1140,
-    dpi: 240,
-    orientation: 'portrait',
-    ramMb: 1536,
-    cpuCores: 4
-  },
-  {
-    id: 'galaxys24',
-    name: 'Samsung Galaxy S24 Ultra',
-    category: 'Flagship Phone',
-    width: 560,
-    height: 1200,
-    dpi: 250,
-    orientation: 'portrait',
-    ramMb: 1536,
-    cpuCores: 4
-  },
-  {
-    id: 'rog8',
-    name: 'ROG Gaming Phone 8',
-    category: 'Gaming Landscape',
-    width: 1024,
-    height: 576,
-    dpi: 200,
-    orientation: 'landscape',
-    ramMb: 1792,
-    cpuCores: 4
-  },
-  {
-    id: 'tabs9',
-    name: 'Galaxy Tab S9',
-    category: 'Tablet',
-    width: 1024,
-    height: 600,
-    dpi: 136,
-    orientation: 'landscape',
-    ramMb: 1536,
-    cpuCores: 4
-  }
+  { id: 'pixel8pro', name: 'Google Pixel 8 Pro', category: 'Modern Phone', width: 540, height: 1140, dpi: 240, orientation: 'portrait', ramMb: 1536, cpuCores: 4 },
+  { id: 'galaxys24', name: 'Samsung Galaxy S24 Ultra', category: 'Flagship Phone', width: 560, height: 1200, dpi: 250, orientation: 'portrait', ramMb: 1536, cpuCores: 4 },
+  { id: 'rog8', name: 'ROG Gaming Phone 8', category: 'Gaming Landscape', width: 1024, height: 576, dpi: 200, orientation: 'landscape', ramMb: 1792, cpuCores: 4 },
+  { id: 'tabs9', name: 'Galaxy Tab S9', category: 'Tablet', width: 1024, height: 600, dpi: 136, orientation: 'landscape', ramMb: 1536, cpuCores: 4 }
 ];
 
 function localAiKeymapPreset(scene = 'fps_shooter', orientation = 'landscape') {
   const s = String(scene || 'fps_shooter').toLowerCase();
   const isPortrait = String(orientation || '').toLowerCase() === 'portrait';
+  if (s === 'strategy_sim' || s === 'tycoon') {
+    return {
+      ok: true,
+      method: 'Sobel Gradient Bar Vision + Leaf-Pruned UI (Zero Spurious Aim)',
+      summary: 'Detected bottom nav icons (1-5), top menu (TAB), back (ESC), and primary CTA (SPACE). Native PgUp/PgDn/Wheel scroll works without clutter.',
+      bindings: [
+        { kind: 'TAP', vk: 49, label: '1', nx: 0.14, ny: 0.92 },
+        { kind: 'TAP', vk: 50, label: '2', nx: 0.32, ny: 0.92 },
+        { kind: 'TAP', vk: 51, label: '3', nx: 0.50, ny: 0.92 },
+        { kind: 'TAP', vk: 52, label: '4', nx: 0.68, ny: 0.92 },
+        { kind: 'TAP', vk: 53, label: '5', nx: 0.86, ny: 0.92 },
+        { kind: 'TAP', vk: 32, label: 'SPACE', nx: 0.84, ny: 0.76 },
+        { kind: 'TAP', vk: 9, label: 'TAB', nx: 0.92, ny: 0.09 },
+        { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.06, ny: 0.09 }
+      ]
+    };
+  }
   if (s === 'fps_shooter' || s === 'shooter') {
     return {
       ok: true,
-      method: 'HUD Saliency Vision + Ergonomic Rig',
-      summary: 'Detected left-thumb movement pad, right-cluster fire/reload/crouch icons, and camera look zone -> Bound WASD + F1 FPS Aim + L-Click Fire.',
+      method: 'Sobel HUD Vision + Joystick Ring Rig',
+      summary: 'Detected left-thumb movement ring, right-cluster fire/reload/crouch icons, and look zone -> Bound WASD + F1 FPS Aim + L-Click Fire.',
       bindings: [
         { kind: 'WASD', vk: 0, label: 'WASD', nx: 0.17, ny: 0.70, radius: 0.11 },
         { kind: 'AIM', vk: 112, label: 'F1 Aim', nx: 0.68, ny: 0.45, radius: 1.25 },
@@ -78,14 +55,12 @@ function localAiKeymapPreset(scene = 'fps_shooter', orientation = 'landscape') {
       ]
     };
   }
-  if (s === 'social_feed' || isPortrait) {
+  if (s === 'runner' || isPortrait) {
     return {
       ok: true,
-      method: 'Android Accessibility UI Tree (uiautomator)',
-      summary: 'Detected scrollable feed container, top search input (/), bottom nav tabs (1-4), and Back button (ESC).',
+      method: 'Leaf-Pruned UI Tree (Clean Native Scroll)',
+      summary: 'Detected search (/), ESC back, and bottom nav tabs (1-4). PgUp/PgDn/MouseWheel scroll natively along safe edge without overlay clutter.',
       bindings: [
-        { kind: 'SWIPE', vk: 33, label: 'PgUp', nx: 0.50, ny: 0.28, x2: 0.50, y2: 0.76 },
-        { kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.50, ny: 0.76, x2: 0.50, y2: 0.28 },
         { kind: 'TAP', vk: 191, label: '/', nx: 0.48, ny: 0.08 },
         { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.10, ny: 0.08 },
         { kind: 'TAP', vk: 49, label: '1', nx: 0.15, ny: 0.93 },
@@ -97,14 +72,12 @@ function localAiKeymapPreset(scene = 'fps_shooter', orientation = 'landscape') {
   }
   return {
     ok: true,
-    method: 'Android Accessibility UI Tree',
-    summary: 'Bound smooth PgUp/PgDn scroll swipes, Search (/), Primary Action (SPACE), and Back.',
+    method: 'Leaf-Pruned UI Tree + Smart IME Shield',
+    summary: 'Bound clean Search (/), Primary Action (SPACE), and Back (ESC). PC-standard PgUp/PgDn & Wheel scroll natively with zero middle-screen arrows.',
     bindings: [
-      { kind: 'SWIPE', vk: 33, label: 'PgUp', nx: 0.50, ny: 0.30, x2: 0.50, y2: 0.74 },
-      { kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.50, ny: 0.74, x2: 0.50, y2: 0.30 },
       { kind: 'TAP', vk: 191, label: '/', nx: 0.45, ny: 0.10 },
       { kind: 'TAP', vk: 32, label: 'SPACE', nx: 0.50, ny: 0.52 },
-      { kind: 'TAP', vk: 8, label: 'Back', nx: 0.34, ny: 0.95 }
+      { kind: 'TAP', vk: 27, label: 'ESC', nx: 0.06, ny: 0.08 }
     ]
   };
 }
@@ -112,7 +85,8 @@ function localAiKeymapPreset(scene = 'fps_shooter', orientation = 'landscape') {
 const state = {
   profiles: [],
   activeProfile: null,
-  scene: 'fps_shooter',
+  rotationDeg: 0,
+  scene: 'strategy_sim',
   bindings: [],
   aiSummary: 'Click "Auto AI Keymap" to inspect a scene and generate ready-to-play bindings.',
   draggingIdx: -1,
@@ -148,6 +122,8 @@ const elSceneTag = document.getElementById('scene-tag');
 const elAiSummary = document.getElementById('ai-summary');
 const elConfigPreview = document.getElementById('config-preview');
 const elHealthBadge = document.getElementById('health-badge');
+const elBtnRotLeft = document.getElementById('btn-rot-left');
+const elBtnRotRight = document.getElementById('btn-rot-right');
 const elBtnAiMap = document.getElementById('btn-ai-map');
 const elBtnAddTap = document.getElementById('btn-add-tap');
 const elBtnAddWasd = document.getElementById('btn-add-wasd');
@@ -156,29 +132,24 @@ const elBtnAddAim = document.getElementById('btn-add-aim');
 const elBtnAddZoom = document.getElementById('btn-add-zoom');
 const elBtnDownload = document.getElementById('btn-download');
 
+function effectiveOrientation() {
+  if (!state.activeProfile) return 'landscape';
+  const basePortrait = state.activeProfile.orientation === 'portrait';
+  const quarterTurns = ((state.rotationDeg / 90) % 4 + 4) % 4;
+  return (quarterTurns % 2 === 1) ? (basePortrait ? 'landscape' : 'portrait') : (basePortrait ? 'portrait' : 'landscape');
+}
+
 function formatKeymapTxt(bindings) {
   return bindings
     .map((it) => {
       const nx = Number(it.nx ?? 0.5).toFixed(4);
       const ny = Number(it.ny ?? 0.5).toFixed(4);
-      if (it.kind === 'WASD') {
-        return `WASD|${nx}|${ny}|${Number(it.radius ?? 0.11).toFixed(4)}`;
-      }
-      if (it.kind === 'SWIPE') {
-        return `SWIPE|${it.vk || 34}|${it.label || 'Swipe'}|${nx}|${ny}|${Number(it.x2 ?? 0.5).toFixed(4)}|${Number(it.y2 ?? 0.3).toFixed(4)}`;
-      }
-      if (it.kind === 'AIM') {
-        return `AIM|${it.vk || 112}|${it.label || 'F1 Aim'}|${nx}|${ny}|${Number(it.radius ?? 1.25).toFixed(2)}`;
-      }
-      if (it.kind === 'FIRE') {
-        return `FIRE|${nx}|${ny}`;
-      }
-      if (it.kind === 'MACRO') {
-        return `MACRO|${it.vk || 70}|${it.label || 'Macro'}|${nx}|${ny}|${it.extra || `${nx},${ny}`}`;
-      }
-      if (it.kind === 'ZOOM') {
-        return `ZOOM|${it.vk || 187}|${nx}|${ny}|${it.label || 'Zoom+'}`;
-      }
+      if (it.kind === 'WASD') return `WASD|${nx}|${ny}|${Number(it.radius ?? 0.11).toFixed(4)}`;
+      if (it.kind === 'SWIPE') return `SWIPE|${it.vk || 34}|${it.label || 'Swipe'}|${nx}|${ny}|${Number(it.x2 ?? 0.5).toFixed(4)}|${Number(it.y2 ?? 0.3).toFixed(4)}`;
+      if (it.kind === 'AIM') return `AIM|${it.vk || 112}|${it.label || 'F1 Aim'}|${nx}|${ny}|${Number(it.radius ?? 1.25).toFixed(2)}`;
+      if (it.kind === 'FIRE') return `FIRE|${nx}|${ny}`;
+      if (it.kind === 'MACRO') return `MACRO|${it.vk || 70}|${it.label || 'Macro'}|${nx}|${ny}|${it.extra || `${nx},${ny}`}`;
+      if (it.kind === 'ZOOM') return `ZOOM|${it.vk || 187}|${nx}|${ny}|${it.label || 'Zoom+'}`;
       return `TAP|${it.vk || 32}|${it.label || 'SPACE'}|${nx}|${ny}`;
     })
     .join('\n');
@@ -186,13 +157,14 @@ function formatKeymapTxt(bindings) {
 
 function renderDeviceFrame() {
   if (!state.activeProfile) return;
-  const isPortrait = state.activeProfile.orientation === 'portrait';
+  const effOri = effectiveOrientation();
+  const isPortrait = effOri === 'portrait';
   elFrame.classList.toggle('portrait', isPortrait);
   elFrame.classList.toggle('landscape', !isPortrait);
-  elSceneTag.textContent = `${state.activeProfile.name} (${state.activeProfile.width}x${state.activeProfile.height}) • ${state.scene}`;
+  elSceneTag.textContent = `${state.activeProfile.name} (${state.activeProfile.width}x${state.activeProfile.height} @ ${state.rotationDeg}°) • ${state.scene}`;
 
   elFrame.querySelectorAll('.keycap, .swipe-end-handle').forEach((n) => n.remove());
-  if (elSwipeSvg) elSwipeSvg.innerHTML = '';
+  if (elSwipeSvg) elSwipeSvg.replaceChildren();
 
   state.bindings.forEach((it, idx) => {
     if (it.kind === 'SWIPE') {
@@ -229,7 +201,7 @@ function renderDeviceFrame() {
     cap.style.left = `${(it.nx * 100).toFixed(2)}%`;
     cap.style.top = `${(it.ny * 100).toFixed(2)}%`;
     cap.textContent = it.kind === 'WASD' ? 'W\nA + D\nS' : it.label;
-    cap.title = 'Drag to move • Double-click to rename • Right-click to delete';
+    cap.title = 'Drag to move • Double-click rename • Right-click delete';
 
     cap.addEventListener('pointerdown', (ev) => {
       if (ev.button === 2) return;
@@ -242,7 +214,7 @@ function renderDeviceFrame() {
     cap.addEventListener('dblclick', (ev) => {
       ev.stopPropagation();
       if (it.kind === 'WASD' || it.kind === 'FIRE') return;
-      const next = window.prompt('Enter new key label (e.g. SPACE, E, Q, R, F, PgDn):', it.label);
+      const next = window.prompt('Enter new key label (e.g. SPACE, E, Q, R, F, TAB):', it.label);
       if (next && next.trim()) {
         const clean = next.trim().slice(0, 12);
         it.label = clean;
@@ -261,7 +233,7 @@ function renderDeviceFrame() {
   });
 
   elAiSummary.textContent = state.aiSummary;
-  elConfigPreview.textContent = formatKeymapTxt(state.bindings) || '# Empty profile';
+  elConfigPreview.textContent = formatKeymapTxt(state.bindings) || '# Clean profile (native PgUp/PgDn & Wheel active)';
 }
 
 elFrame.addEventListener('pointermove', (ev) => {
@@ -311,7 +283,7 @@ async function solveMicroPow(challenge) {
 async function runAiKeymap(sceneOverride = null) {
   const scene = sceneOverride || elSceneSelect.value;
   state.scene = scene;
-  const orientation = state.activeProfile?.orientation || 'landscape';
+  const orientation = effectiveOrientation();
   let data = null;
   if (state.apiMode) {
     try {
@@ -357,6 +329,19 @@ async function runAiKeymap(sceneOverride = null) {
   return data;
 }
 
+if (elBtnRotLeft) {
+  elBtnRotLeft.addEventListener('click', () => {
+    state.rotationDeg = (state.rotationDeg + 270) % 360;
+    renderDeviceFrame();
+  });
+}
+if (elBtnRotRight) {
+  elBtnRotRight.addEventListener('click', () => {
+    state.rotationDeg = (state.rotationDeg + 90) % 360;
+    renderDeviceFrame();
+  });
+}
+
 elBtnAiMap.addEventListener('click', () => runAiKeymap());
 elSceneSelect.addEventListener('change', () => runAiKeymap());
 
@@ -364,6 +349,7 @@ elDeviceSelect.addEventListener('change', () => {
   const found = state.profiles.find((p) => p.id === elDeviceSelect.value);
   if (found) {
     state.activeProfile = found;
+    state.rotationDeg = 0;
     runAiKeymap();
   }
 });
@@ -391,7 +377,7 @@ if (elBtnAddWasd) {
 
 if (elBtnAddSwipe) {
   elBtnAddSwipe.addEventListener('click', () => {
-    state.bindings.push({ kind: 'SWIPE', vk: 34, label: 'PgDn', nx: 0.5, ny: 0.72, x2: 0.5, y2: 0.3 });
+    state.bindings.push({ kind: 'SWIPE', vk: 38, label: 'Swipe', nx: 0.72, ny: 0.72, x2: 0.72, y2: 0.34 });
     renderDeviceFrame();
   });
 }
@@ -448,29 +434,30 @@ async function init() {
   }
 
   state.profiles = profiles;
-  elDeviceSelect.innerHTML = '';
+  elDeviceSelect.replaceChildren();
   for (const p of state.profiles) {
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = `${p.name} (${p.width}x${p.height})`;
     elDeviceSelect.appendChild(opt);
   }
-  state.activeProfile = state.profiles.find((p) => p.id === 'rog8') || state.profiles[0];
+  state.activeProfile = state.profiles.find((p) => p.id === 'tabs9') || state.profiles[0];
   elDeviceSelect.value = state.activeProfile.id;
-  await runAiKeymap('fps_shooter');
+  elSceneSelect.value = 'strategy_sim';
+  await runAiKeymap('strategy_sim');
 
   if (typeof navigator !== 'undefined' && navigator.modelContext && typeof navigator.modelContext.registerTool === 'function') {
     navigator.modelContext.registerTool({
-      name: 'droiddesk_generate_ai_keymap',
-      description: 'Generate an AI-mapped DroidDesk keymap preset and config text for a target Android app scene.',
+      name: 'aetherdroid_generate_ai_keymap',
+      description: 'Generate an AI-mapped AetherDroid keymap preset and config text for a target Android app scene.',
       inputSchema: {
         type: 'object',
         properties: {
-          scene: { type: 'string', enum: ['fps_shooter', 'moba', 'social_feed', 'productivity'] }
+          scene: { type: 'string', enum: ['strategy_sim', 'fps_shooter', 'moba', 'social_feed', 'productivity'] }
         },
         required: ['scene']
       },
-      execute: async (args) => runAiKeymap(args?.scene || 'fps_shooter')
+      execute: async (args) => runAiKeymap(args?.scene || 'strategy_sim')
     });
   }
 }

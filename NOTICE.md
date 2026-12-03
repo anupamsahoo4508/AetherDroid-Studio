@@ -1,10 +1,10 @@
 # Third-Party Notices & Copyright Boundaries
 
-**DroidDesk Studio** (`src/DroidDesk.cs`, `scripts/*.cmd`, `profiles/*`, and `hf-space/*`) is original open-source software authored by Anupam Sahoo and licensed under the **MIT License** (`LICENSE`).
+**AetherDroid Studio** (`src/AetherDroid.cs`, `scripts/*.cmd`, `profiles/*`, and `hf-space/*`) is original open-source software authored by Anupam Sahoo and licensed under the **MIT License** (`LICENSE`).
 
 ## External Components (Not Bundled / Not Redistributed)
 
-DroidDesk Studio acts as a lightweight Windows control hub, keymapping engine, and device manager that interfaces with external Android tools installed locally by the user. This repository **does NOT bundle or redistribute**:
+AetherDroid Studio acts as a lightweight Windows control wrapper, keymapping engine, Crashpad guardian, and device security manager that interfaces with external Android tools installed locally by the user. This repository **does NOT bundle or redistribute**:
 
 1. **Android Open Source Project (AOSP) & Google Android SDK / Platform Tools (`adb`) / Android Emulator (`emulator.exe`)**
    - Copyright © Google LLC / The Android Open Source Project.

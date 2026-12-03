@@ -1,4 +1,4 @@
-name: DroidDesk Studio CI
+name: AetherDroid Studio CI
 
 on:
   push:
@@ -11,15 +11,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile DroidDesk.cs (.NET Framework 4.8 C# 5.0)
+      - name: Compile AetherDroid.cs (.NET Framework 4.8 C# 5.0)
         shell: cmd
         run: |
-          "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:DroidDesk.exe /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll" /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" /r:"System.Xaml.dll" /r:"System.Drawing.dll" /r:"System.Xml.dll" src\DroidDesk.cs
-      - name: Upload compiled DroidDesk.exe artifact
+          "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:AetherDroid.exe /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll" /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll" /r:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll" /r:"System.Xaml.dll" /r:"System.Drawing.dll" /r:"System.Xml.dll" /r:"System.IO.Compression.dll" /r:"System.IO.Compression.FileSystem.dll" src\AetherDroid.cs
+      - name: Upload compiled AetherDroid.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DroidDesk-win-x64
-          path: DroidDesk.exe
+          name: AetherDroid-win-x64
+          path: AetherDroid.exe
 
   test-showcase-and-security:
     runs-on: ubuntu-latest

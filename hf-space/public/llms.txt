@@ -1,8 +1,8 @@
-# DroidDesk Studio v2.0
+# AetherDroid Studio v3.0
 
-> Open-source, lightweight Windows Android Emulator Control Hub, BlueStacks-class Keymapper, Auto-AI UI Mapper, and Device Selector.
+> Open-source, cyber-immune Windows Android Wrapper, Sobel AI Keymapper, 360° Smart-Fit Controller, Crashpad Guardian & Security Fortress.
 
 ## Source & License
-- GitHub: https://github.com/anupamsahoo4508/DroidDesk-Studio (MIT License)
-- Hugging Face Space: https://huggingface.co/spaces/DevAnupam2008/DroidDesk-Studio
+- GitHub: https://github.com/anupamsahoo4508/AetherDroid-Studio (MIT License)
+- Hugging Face Space: https://huggingface.co/spaces/DevAnupam2008/AetherDroid-Studio
 - External Google Android SDK / Play Store .img binaries are NOT bundled.
